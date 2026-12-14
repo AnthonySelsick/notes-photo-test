@@ -13,6 +13,10 @@ Phone (SQLite)  --Sync-->  Server (SQLite + photos folder)  <--  Website in any 
 
 A website can't read the SQLite file inside a phone, so the phone sends a copy of each note to the server and the website reads from there. Each note keeps the same id on the phone and the server, so sending it twice is harmless.
 
+## Get the app on your phone (no computer needed)
+
+Every push to `main` builds the APK on GitHub and puts it on this repo's **Releases** page as `notes-photo.apk` under "Latest test build". On your phone, open the repo in a browser while signed in to GitHub, tap **Releases**, tap `notes-photo.apk`, then open the download and allow installs from your browser when Android asks.
+
 ## 1. Start the server (on your computer)
 
 1. Install Node.js 24 LTS from nodejs.org (22.13 or newer also works).
