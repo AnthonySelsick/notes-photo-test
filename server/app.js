@@ -24,7 +24,7 @@ function readCookie(req, name) {
 
 /**
  * dataDir: where the local SQLite file goes when no SQL connection string is given.
- * sqlConnectionString: Azure SQL connection string; when set, Azure SQL is used.
+ * sqlConnectionString: Azure SQL connection string or mssql config object; when set, Azure SQL is used.
  * accessKey: when set, the phone must send it (X-Access-Key header) and the website
  *   asks for it once per browser. Leave unset only on your own computer.
  */

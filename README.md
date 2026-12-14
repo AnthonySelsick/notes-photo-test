@@ -26,6 +26,15 @@ The server reads two settings:
 | `AZURE_SQL_CONNECTION_STRING` | The database's "ADO.NET (SQL authentication)" connection string from the Azure portal, with the password filled in. Notes and photos are both stored there; the tables are created on first use. |
 | `ACCESS_KEY` | A passphrase you make up. The phone app sends it, and the website asks for it once per browser. On Azure the server won't start without it. |
 
+If pasting the long connection string is awkward (on a phone, say), leave it out and add four short settings instead:
+
+| Setting | What it is |
+|---|---|
+| `AZURE_SQL_SERVER` | The SQL server's name, such as `ant-notes-sql` (the `.database.windows.net` part is optional) |
+| `AZURE_SQL_DATABASE` | The database's name |
+| `AZURE_SQL_USER` | The server admin login |
+| `AZURE_SQL_PASSWORD` | That login's password |
+
 Azure App Service runs the site straight from this repo: the `package.json` at the top installs the server and `npm start` runs it. Check that it's working at `https://<your-app>.azurewebsites.net/api/health`, which reports whether the database is reachable.
 
 The free Azure SQL database pauses when it's idle, so the first visit after a quiet spell can take up to a minute; the website retries by itself.

@@ -1,9 +1,16 @@
 const path = require('node:path');
 const os = require('node:os');
 const { createApp } = require('./app');
+const { sqlSettings } = require('./sql-config');
 
 const port = Number(process.env.PORT) || 3000;
-const sqlConnectionString = process.env.AZURE_SQL_CONNECTION_STRING || '';
+let sqlConnectionString;
+try {
+  sqlConnectionString = sqlSettings();
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}
 const accessKey = process.env.ACCESS_KEY || '';
 const dataDir = process.env.DATA_DIR || path.join(__dirname, 'data');
 const onAzure = Boolean(process.env.WEBSITE_SITE_NAME);
