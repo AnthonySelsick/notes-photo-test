@@ -1,0 +1,93 @@
+package com.example.notesphoto
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.util.UUID
+
+data class Note(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String,
+    val photoPath: String?,
+    val createdAt: Long = System.currentTimeMillis(),
+    val synced: Boolean = false,
+)
+
+/**
+ * The phone's own store: one SQLite table, read and written with plain SQL so it is
+ * easy to see what is going on. Search is a case-insensitive match on the note text.
+ */
+class NoteDb(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 1) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE notes (
+                id         TEXT PRIMARY KEY,
+                text       TEXT NOT NULL,
+                photo_path TEXT,
+                created_at INTEGER NOT NULL,
+                synced     INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX idx_notes_created ON notes(created_at DESC)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // Version 1 is the only version so far.
+    }
+
+    fun list(query: String): List<Note> {
+        val q = query.trim()
+        val cursor = if (q.isEmpty()) {
+            readableDatabase.rawQuery("SELECT * FROM notes ORDER BY created_at DESC", null)
+        } else {
+            val escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            readableDatabase.rawQuery(
+                "SELECT * FROM notes WHERE text LIKE ? ESCAPE '\\' ORDER BY created_at DESC",
+                arrayOf("%$escaped%")
+            )
+        }
+        return cursor.use { c -> buildList { while (c.moveToNext()) add(c.toNote()) } }
+    }
+
+    fun get(id: String): Note? =
+        readableDatabase.rawQuery("SELECT * FROM notes WHERE id = ?", arrayOf(id)).use { c ->
+            if (c.moveToFirst()) c.toNote() else null
+        }
+
+    fun unsynced(): List<Note> =
+        readableDatabase.rawQuery("SELECT * FROM notes WHERE synced = 0 ORDER BY created_at", null)
+            .use { c -> buildList { while (c.moveToNext()) add(c.toNote()) } }
+
+    /** Inserts a new note or replaces an existing one with the same id. */
+    fun save(note: Note) {
+        val values = ContentValues().apply {
+            put("id", note.id)
+            put("text", note.text)
+            put("photo_path", note.photoPath)
+            put("created_at", note.createdAt)
+            put("synced", if (note.synced) 1 else 0)
+        }
+        writableDatabase.insertWithOnConflict("notes", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun markSynced(id: String) {
+        writableDatabase.execSQL("UPDATE notes SET synced = 1 WHERE id = ?", arrayOf(id))
+    }
+
+    fun delete(id: String) {
+        writableDatabase.delete("notes", "id = ?", arrayOf(id))
+    }
+
+    private fun Cursor.toNote() = Note(
+        id = getString(getColumnIndexOrThrow("id")),
+        text = getString(getColumnIndexOrThrow("text")),
+        photoPath = getColumnIndexOrThrow("photo_path").let { if (isNull(it)) null else getString(it) },
+        createdAt = getLong(getColumnIndexOrThrow("created_at")),
+        synced = getInt(getColumnIndexOrThrow("synced")) == 1,
+    )
+}

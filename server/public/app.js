@@ -1,0 +1,95 @@
+// Website for viewing the notes the phone app sends. Plain JavaScript, no build step.
+const list = document.getElementById('notes');
+const status = document.getElementById('status');
+const search = document.getElementById('search');
+const viewer = document.getElementById('viewer');
+
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+// Put the search words in <mark> without ever inserting HTML from the note.
+function appendHighlighted(el, text, query) {
+  const q = query.trim().toLowerCase();
+  if (!q) { el.textContent = text; return; }
+  const lower = text.toLowerCase();
+  let i = 0;
+  for (;;) {
+    const hit = lower.indexOf(q, i);
+    if (hit === -1) break;
+    el.append(text.slice(i, hit));
+    const mark = document.createElement('mark');
+    mark.textContent = text.slice(hit, hit + q.length);
+    el.append(mark);
+    i = hit + q.length;
+  }
+  el.append(text.slice(i));
+}
+
+function render(notes, query) {
+  list.replaceChildren();
+  status.textContent = notes.length === 0
+    ? (query ? `No notes match "${query}".` : 'No notes yet. Add one in the phone app and tap Sync.')
+    : `${notes.length} note${notes.length === 1 ? '' : 's'}${query ? ` matching "${query}"` : ''}`;
+
+  for (const note of notes) {
+    const li = document.createElement('li');
+    li.className = 'note';
+    if (note.photoUrl) {
+      const btn = document.createElement('button');
+      btn.className = 'photo';
+      btn.type = 'button';
+      btn.setAttribute('aria-label', 'Open photo');
+      const img = document.createElement('img');
+      img.src = note.photoUrl;
+      img.loading = 'lazy';
+      img.alt = note.text.slice(0, 80);
+      btn.append(img);
+      btn.addEventListener('click', () => {
+        document.getElementById('viewer-img').src = note.photoUrl;
+        document.getElementById('viewer-text').textContent = note.text;
+        viewer.showModal();
+      });
+      li.append(btn);
+    }
+    const body = document.createElement('div');
+    body.className = 'body';
+    const p = document.createElement('p');
+    p.className = 'text';
+    appendHighlighted(p, note.text || '(no text)', query);
+    const time = document.createElement('time');
+    time.dateTime = new Date(note.createdAt).toISOString();
+    time.textContent = dateFormat.format(new Date(note.createdAt));
+    body.append(p, time);
+    li.append(body);
+    list.append(li);
+  }
+}
+
+let lastRequest = 0;
+async function load() {
+  const query = search.value;
+  const mine = ++lastRequest;
+  try {
+    const res = await fetch('/api/notes?q=' + encodeURIComponent(query));
+    if (!res.ok) throw new Error(res.status);
+    const notes = await res.json();
+    if (mine === lastRequest) render(notes, query);
+  } catch {
+    if (mine === lastRequest) status.textContent = 'Could not reach the server.';
+  }
+}
+
+let timer;
+search.addEventListener('input', () => {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    const url = new URL(location);
+    if (search.value) url.searchParams.set('q', search.value); else url.searchParams.delete('q');
+    history.replaceState(null, '', url);
+    load();
+  }, 250);
+});
+
+search.value = new URLSearchParams(location.search).get('q') || '';
+load();
+// Pick up new notes from the phone without a reload.
+setInterval(() => { if (!document.hidden && !viewer.open) load(); }, 10000);

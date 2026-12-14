@@ -1,0 +1,17 @@
+{
+  "name": "notes-photo-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Test backend and website for the Notes and Photos Android app",
+  "main": "server.js",
+  "type": "commonjs",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^2.0.2"
+  }
+}

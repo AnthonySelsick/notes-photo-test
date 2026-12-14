@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Notes and photos</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Notes and photos</h1>
+    <input id="search" type="search" placeholder="Search notes" aria-label="Search notes" autocomplete="off">
+  </header>
+  <main>
+    <p id="status" role="status"></p>
+    <ul id="notes"></ul>
+  </main>
+  <dialog id="viewer">
+    <img id="viewer-img" alt="">
+    <p id="viewer-text"></p>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+  <script src="app.js"></script>
+</body>
+</html>
