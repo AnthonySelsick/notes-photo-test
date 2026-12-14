@@ -46,7 +46,7 @@ The free Azure SQL database pauses when it's idle, so the first visit after a qu
 
 Without `AZURE_SQL_CONNECTION_STRING` the data is kept in `server/data/notes.db`; delete that folder to start again. Without `ACCESS_KEY` anyone on your network can use it.
 
-## 2. Build and install the app
+## Build the app yourself (optional)
 
 You need Android Studio (the current version from developer.android.com/studio).
 

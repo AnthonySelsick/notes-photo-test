@@ -24,14 +24,9 @@ jobs:
   # Runs the same server tests against SQL Server, which uses the same SQL as Azure SQL.
   server-sql:
     runs-on: ubuntu-latest
-    services:
-      sqlserver:
-        image: mcr.microsoft.com/mssql/server:2022-latest
-        env:
-          ACCEPT_EULA: Y
-          MSSQL_SA_PASSWORD: Test-only-Passw0rd!
-        ports:
-          - 1433:1433
+    timeout-minutes: 20
+    env:
+      TEST_SQL_CONNECTION_STRING: Server=localhost,1433;Database=notestest;User Id=sa;Password=Test-only-Passw0rd!;Encrypt=true;TrustServerCertificate=true
     defaults:
       run:
         working-directory: server
@@ -40,19 +35,19 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - run: npm ci
-      - name: Wait for SQL Server to start
+      - name: Start SQL Server
         run: |
-          for i in $(seq 1 30); do
-            node -e "require('mssql').connect(process.env.TEST_SQL_CONNECTION_STRING.replace('Database=notestest','Database=master')).then(p=>p.request().query(\"IF DB_ID('notestest') IS NULL CREATE DATABASE notestest\")).then(()=>process.exit(0),()=>process.exit(1))" && exit 0
+          docker run -d --name sql -e ACCEPT_EULA=Y -e 'MSSQL_SA_PASSWORD=Test-only-Passw0rd!' -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest
+      - run: npm ci
+      - name: Wait for SQL Server and create the test database
+        run: |
+          for i in $(seq 1 40); do
+            node -e "require('mssql').connect(process.env.TEST_SQL_CONNECTION_STRING.replace('Database=notestest','Database=master')).then(p=>p.request().query(\"IF DB_ID('notestest') IS NULL CREATE DATABASE notestest\")).then(()=>process.exit(0),e=>{console.log(e.message);process.exit(1)})" && exit 0
             sleep 5
           done
+          docker logs sql | tail -40
           exit 1
-        env:
-          TEST_SQL_CONNECTION_STRING: Server=localhost,1433;Database=notestest;User Id=sa;Password=Test-only-Passw0rd!;Encrypt=true;TrustServerCertificate=true
       - run: npm test
-        env:
-          TEST_SQL_CONNECTION_STRING: Server=localhost,1433;Database=notestest;User Id=sa;Password=Test-only-Passw0rd!;Encrypt=true;TrustServerCertificate=true
 
   android:
     runs-on: ubuntu-latest
