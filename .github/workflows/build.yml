@@ -23,6 +23,8 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     defaults:
       run:
         working-directory: android
@@ -38,3 +40,16 @@ jobs:
         with:
           name: notes-photo-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+      # Puts the newest APK from main on the repo's Releases page, so it can be
+      # downloaded and installed straight from a phone.
+      - name: Publish as the "latest" release
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk notes-photo.apk
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest notes-photo.apk \
+            --title "Latest test build" \
+            --notes "Built from ${GITHUB_SHA::7}. Tap notes-photo.apk to download and install it on your phone." \
+            --target "$GITHUB_SHA"
