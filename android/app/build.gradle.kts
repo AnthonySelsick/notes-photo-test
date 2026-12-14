@@ -16,6 +16,17 @@ android {
         versionName = "0.2"
     }
 
+    // A fixed test key, kept in the repo, so every build from GitHub is signed the same way
+    // and a new APK installs over the old one. It's only for testing, not for a store release.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
