@@ -2,7 +2,7 @@
 
 A small trial of a phone app plus a website:
 
-- **Android app** (`android/`): write a note, take or choose a photo, and keep them in a searchable list stored in SQLite on the phone. A **Sync** button sends new and changed notes to the server.
+- **Android app** (`android/`): write a note, take or choose a photo, and keep them in a searchable list stored in SQLite on the phone. It opens on a home page with recent notes and shortcut tiles, has a side menu (Home, All notes, New note, Photo note, Send to website, Server settings, About), and **Send to website** copies new and changed notes to the server.
 - **Server and website** (`server/`): a small Node.js server that receives the notes and photos, keeps them in a database, and serves a website where you can browse and search them. On Azure the database is Azure SQL; on your own computer it's a local SQLite file.
 
 ## How it fits together
@@ -69,10 +69,10 @@ If Android Studio offers to update the Gradle plugin or library versions, that's
 
 ## Try it
 
-1. In the app, tap the gear icon and enter the server address (your Azure site's https address, or the one your computer prints) and the access key, if the server has one.
-3. Tap **New note**, type something, tap **Take photo** or **Choose photo**, then **Save**.
-4. Use the search box to filter the list. Notes not sent yet say "not sent yet".
-5. Tap **Sync**. Refresh the website (it also refreshes itself every 10 seconds) and search there too.
+1. In the app, open the menu (top left), tap **Server settings**, and enter the website address (your Azure site's https address, or the one your computer prints) and the access key, if the server has one.
+2. Tap **New note** or **Photo note** on the home page, type something, add a photo, then **Save**.
+3. Open **All notes** and use the search box to filter the list. Notes not sent yet say "not sent yet".
+4. Tap **Send to website**. Refresh the website (it also refreshes itself every 10 seconds) and search there too.
 
 ## Tests
 
