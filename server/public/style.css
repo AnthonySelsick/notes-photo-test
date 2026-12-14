@@ -21,3 +21,8 @@ mark { padding: 0 1px; border-radius: 2px; }
 dialog { max-width: min(92vw, 900px); border: none; border-radius: 12px; padding: 12px; }
 dialog img { max-width: 100%; max-height: 75vh; display: block; margin: 0 auto; }
 dialog p { white-space: pre-wrap; }
+#login { max-width: 360px; margin: 40px auto; display: grid; gap: 10px; }
+#login input, #login button { padding: 10px 12px; font: inherit; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, CanvasText 30%, transparent); }
+#login button { cursor: pointer; }
+#login-error { color: #c62828; min-height: 1.2em; margin: 0; }

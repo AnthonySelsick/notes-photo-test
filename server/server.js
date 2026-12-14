@@ -3,11 +3,21 @@ const os = require('node:os');
 const { createApp } = require('./app');
 
 const port = Number(process.env.PORT) || 3000;
+const sqlConnectionString = process.env.AZURE_SQL_CONNECTION_STRING || '';
+const accessKey = process.env.ACCESS_KEY || '';
 const dataDir = process.env.DATA_DIR || path.join(__dirname, 'data');
-const app = createApp({ dataDir });
+const onAzure = Boolean(process.env.WEBSITE_SITE_NAME);
 
-app.listen(port, '0.0.0.0', () => {
-  console.log(`Notes server running. Data is kept in ${dataDir}`);
+if (onAzure && !accessKey) {
+  console.error('ACCESS_KEY is not set. Add it under Environment variables in the Azure portal; the server will not start without it on Azure.');
+  process.exit(1);
+}
+
+const app = createApp({ dataDir, sqlConnectionString, accessKey });
+
+app.listen(port, () => {
+  console.log(sqlConnectionString ? 'Notes server running on Azure SQL.' : `Notes server running. Data is kept in ${dataDir}`);
+  if (onAzure) return;
   console.log(`Open the website on this computer:  http://localhost:${port}`);
   const addresses = Object.values(os.networkInterfaces())
     .flat()

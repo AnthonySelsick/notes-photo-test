@@ -3,6 +3,33 @@ const list = document.getElementById('notes');
 const status = document.getElementById('status');
 const search = document.getElementById('search');
 const viewer = document.getElementById('viewer');
+const login = document.getElementById('login');
+
+// When the server asks for the access key, show the key form instead of the list.
+function showLogin() {
+  login.hidden = false;
+  list.replaceChildren();
+  status.textContent = '';
+  search.disabled = true;
+  document.getElementById('key').focus();
+}
+login.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = document.getElementById('login-error');
+  error.textContent = '';
+  const res = await fetch('/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key: document.getElementById('key').value }),
+  }).catch(() => null);
+  if (res && res.ok) {
+    login.hidden = true;
+    search.disabled = false;
+    load();
+  } else {
+    error.textContent = res && res.status === 401 ? 'That key is not right.' : 'Could not reach the server.';
+  }
+});
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -70,11 +97,12 @@ async function load() {
   const mine = ++lastRequest;
   try {
     const res = await fetch('/api/notes?q=' + encodeURIComponent(query));
+    if (res.status === 401) { if (mine === lastRequest) showLogin(); return; }
     if (!res.ok) throw new Error(res.status);
     const notes = await res.json();
     if (mine === lastRequest) render(notes, query);
   } catch {
-    if (mine === lastRequest) status.textContent = 'Could not reach the server.';
+    if (mine === lastRequest) status.textContent = 'Could not load the notes. If the database was asleep, it can take a minute to wake up; the page tries again by itself.';
   }
 }
 
@@ -92,4 +120,4 @@ search.addEventListener('input', () => {
 search.value = new URLSearchParams(location.search).get('q') || '';
 load();
 // Pick up new notes from the phone without a reload.
-setInterval(() => { if (!document.hidden && !viewer.open) load(); }, 10000);
+setInterval(() => { if (!document.hidden && !viewer.open && login.hidden) load(); }, 10000);

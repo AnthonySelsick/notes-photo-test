@@ -73,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -119,12 +120,19 @@ private fun AppTheme(content: @Composable () -> Unit) {
 
 private const val PREFS = "settings"
 private const val KEY_SERVER = "server_address"
+private const val KEY_ACCESS = "access_key"
 
 private fun serverAddress(context: Context): String =
     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SERVER, "") ?: ""
 
-private fun saveServerAddress(context: Context, value: String) {
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SERVER, value.trim()).apply()
+private fun accessKey(context: Context): String =
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ACCESS, "") ?: ""
+
+private fun saveSettings(context: Context, address: String, key: String) {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        .putString(KEY_SERVER, address.trim())
+        .putString(KEY_ACCESS, key.trim())
+        .apply()
 }
 
 // ---------------------------------------------------------------- list screen
@@ -148,7 +156,7 @@ private fun ListScreen(db: NoteDb, onOpen: (String) -> Unit, onNew: () -> Unit) 
     fun sync() {
         syncing = true
         scope.launch {
-            val result = withContext(Dispatchers.IO) { SyncClient(db).syncAll(serverAddress(context)) }
+            val result = withContext(Dispatchers.IO) { SyncClient(db).syncAll(serverAddress(context), accessKey(context)) }
             syncing = false
             reload++
             val message = when {
@@ -173,7 +181,7 @@ private fun ListScreen(db: NoteDb, onOpen: (String) -> Unit, onNew: () -> Unit) 
                         TextButton(onClick = { sync() }) { Text("Sync") }
                     }
                     IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Server address")
+                        Icon(Icons.Default.Settings, contentDescription = "Server settings")
                     }
                 },
             )
@@ -217,20 +225,35 @@ private fun ListScreen(db: NoteDb, onOpen: (String) -> Unit, onNew: () -> Unit) 
 
     if (showSettings) {
         var address by remember { mutableStateOf(serverAddress(context)) }
+        var key by remember { mutableStateOf(accessKey(context)) }
         AlertDialog(
             onDismissRequest = { showSettings = false },
-            title = { Text("Server address") },
+            title = { Text("Server") },
             text = {
                 Column {
-                    Text("The address the server prints when it starts, for example http://192.168.1.20:3000")
+                    Text("Your website's address, for example https://my-notes.azurewebsites.net, or the address the server prints on your computer.")
                     Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(value = address, onValueChange = { address = it }, singleLine = true)
+                    OutlinedTextField(
+                        value = address,
+                        onValueChange = { address = it },
+                        label = { Text("Server address") },
+                        singleLine = true,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = key,
+                        onValueChange = { key = it },
+                        label = { Text("Access key") },
+                        placeholder = { Text("Leave empty if the server has none") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     if (address.isBlank() || SyncClient.notesUrl(address) != null) {
-                        saveServerAddress(context, address)
+                        saveSettings(context, address, key)
                         showSettings = false
                     } else {
                         Toast.makeText(context, "That doesn't look like an address.", Toast.LENGTH_SHORT).show()

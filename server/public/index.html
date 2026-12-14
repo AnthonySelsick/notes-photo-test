@@ -12,6 +12,12 @@
     <input id="search" type="search" placeholder="Search notes" aria-label="Search notes" autocomplete="off">
   </header>
   <main>
+    <form id="login" hidden>
+      <p>Enter the access key to see the notes.</p>
+      <input id="key" type="password" autocomplete="current-password" aria-label="Access key" placeholder="Access key" required>
+      <button>Open</button>
+      <p id="login-error" role="alert"></p>
+    </form>
     <p id="status" role="status"></p>
     <ul id="notes"></ul>
   </main>

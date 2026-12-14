@@ -1,82 +1,166 @@
-const { test, before, after } = require('node:test');
+// Runs against local SQLite by default. Set TEST_SQL_CONNECTION_STRING to run the
+// same tests against SQL Server / Azure SQL (the GitHub build does this).
+const { test, before, after, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createApp } = require('../app');
 
-let server, base, dataDir;
-// A 1x1 JPEG, enough to stand in for a phone photo.
+const sqlConnectionString = process.env.TEST_SQL_CONNECTION_STRING || '';
 const JPEG = Buffer.from(
   '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
   'base64'
 );
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64'
+);
 
-before(async () => {
-  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-test-'));
-  const app = createApp({ dataDir });
-  await new Promise((r) => { server = app.listen(0, r); });
-  base = `http://127.0.0.1:${server.address().port}`;
-});
-after(() => {
-  server.close();
-  fs.rmSync(dataDir, { recursive: true, force: true });
-});
+async function start(options) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-test-'));
+  const app = createApp({ dataDir, sqlConnectionString, ...options });
+  await app.locals.db.reset();
+  const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+  return {
+    base: `http://127.0.0.1:${server.address().port}`,
+    async stop() {
+      server.close();
+      await app.locals.db.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    },
+  };
+}
 
-function form(fields, photo) {
+function form(fields, photo, type = 'image/jpeg') {
   const fd = new FormData();
   for (const [k, v] of Object.entries(fields)) fd.append(k, String(v));
-  if (photo) fd.append('photo', new Blob([photo], { type: 'image/jpeg' }), 'p.jpg');
+  if (photo) fd.append('photo', new Blob([photo], { type }), 'p.jpg');
   return fd;
 }
 
-test('saves a note with a photo and serves the photo', async () => {
-  const res = await fetch(`${base}/api/notes`, {
-    method: 'POST',
-    body: form({ id: '11111111-aaaa-bbbb-cccc-000000000001', text: 'Broken gate at depot', createdAt: 1000 }, JPEG),
+describe(`notes API on ${sqlConnectionString ? 'SQL Server' : 'SQLite'}`, () => {
+  let s;
+  before(async () => { s = await start({}); });
+  after(() => s.stop());
+
+  test('health reports the database', async () => {
+    const res = await fetch(`${s.base}/api/health`);
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).database, sqlConnectionString ? 'Azure SQL' : 'SQLite');
   });
-  assert.equal(res.status, 201);
-  const note = await res.json();
-  assert.match(note.photoUrl, /^\/photos\/.+\.jpg$/);
-  const photo = await fetch(base + note.photoUrl);
-  assert.equal(photo.status, 200);
-  assert.deepEqual(Buffer.from(await photo.arrayBuffer()), JPEG);
+
+  test('saves a note with a photo and serves the photo', async () => {
+    const res = await fetch(`${s.base}/api/notes`, {
+      method: 'POST',
+      body: form({ id: '11111111-aaaa-bbbb-cccc-000000000001', text: 'Broken gate at depot ✓', createdAt: 1000 }, JPEG),
+    });
+    assert.equal(res.status, 201);
+    const note = await res.json();
+    assert.equal(note.text, 'Broken gate at depot ✓');
+    assert.match(note.photoUrl, /^\/photos\/11111111-aaaa-bbbb-cccc-000000000001\?v=\d+$/);
+    const photo = await fetch(s.base + note.photoUrl);
+    assert.equal(photo.status, 200);
+    assert.equal(photo.headers.get('content-type'), 'image/jpeg');
+    assert.deepEqual(Buffer.from(await photo.arrayBuffer()), JPEG);
+  });
+
+  test('a new photo replaces the old one and gets a new address', async () => {
+    const id = '11111111-aaaa-bbbb-cccc-000000000001';
+    const before = (await (await fetch(`${s.base}/api/notes/${id}`)).json()).photoUrl;
+    await new Promise((r) => setTimeout(r, 5));
+    const res = await fetch(`${s.base}/api/notes`, {
+      method: 'POST', body: form({ id, text: 'Broken gate at depot ✓', createdAt: 1000 }, PNG, 'image/png'),
+    });
+    assert.equal(res.status, 200);
+    const after = (await res.json()).photoUrl;
+    assert.notEqual(after, before);
+    const photo = await fetch(s.base + after);
+    assert.equal(photo.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await photo.arrayBuffer()), PNG);
+  });
+
+  test('saves a note without a photo, and resending updates it', async () => {
+    const id = '11111111-aaaa-bbbb-cccc-000000000002';
+    let res = await fetch(`${s.base}/api/notes`, { method: 'POST', body: form({ id, text: 'Milk 50% off [promo]', createdAt: 2000 }) });
+    assert.equal(res.status, 201);
+    assert.equal((await res.json()).photoUrl, null);
+    res = await fetch(`${s.base}/api/notes`, { method: 'POST', body: form({ id, text: 'Milk 50% off [promo] at Spar', createdAt: 2000 }) });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).text, 'Milk 50% off [promo] at Spar');
+  });
+
+  test('lists newest first and searches text', async () => {
+    const all = await (await fetch(`${s.base}/api/notes`)).json();
+    assert.deepEqual(all.map((n) => n.createdAt), [2000, 1000]);
+    const hits = await (await fetch(`${s.base}/api/notes?q=GATE`)).json();
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].text, 'Broken gate at depot ✓');
+    // %, _ and [ are wildcards in SQL; search must treat them as plain characters.
+    for (const q of ['%', '[promo]', '_']) {
+      const r = await (await fetch(`${s.base}/api/notes?q=${encodeURIComponent(q)}`)).json();
+      assert.equal(r.length, q === '_' ? 0 : 1, `search for ${q}`);
+    }
+    assert.equal((await (await fetch(`${s.base}/api/notes?q=nothing-here`)).json()).length, 0);
+  });
+
+  test('rejects bad input', async () => {
+    let res = await fetch(`${s.base}/api/notes`, { method: 'POST', body: form({ id: 'x', text: 'a', createdAt: 1 }) });
+    assert.equal(res.status, 400);
+    res = await fetch(`${s.base}/api/notes`, { method: 'POST', body: form({ id: '11111111-aaaa-bbbb-cccc-000000000009', text: 'a' }) });
+    assert.equal(res.status, 400);
+    res = await fetch(`${s.base}/api/notes/nope`);
+    assert.equal(res.status, 404);
+    res = await fetch(`${s.base}/photos/11111111-aaaa-bbbb-cccc-000000000002`);
+    assert.equal(res.status, 404);
+  });
+
+  test('serves the website', async () => {
+    const res = await fetch(s.base + '/');
+    assert.equal(res.status, 200);
+    assert.match(await res.text(), /Notes and photos/);
+  });
 });
 
-test('saves a note without a photo, and resending updates it', async () => {
-  const id = '11111111-aaaa-bbbb-cccc-000000000002';
-  let res = await fetch(`${base}/api/notes`, { method: 'POST', body: form({ id, text: 'Milk 50% off', createdAt: 2000 }) });
-  assert.equal(res.status, 201);
-  res = await fetch(`${base}/api/notes`, { method: 'POST', body: form({ id, text: 'Milk 50% off at Spar', createdAt: 2000 }) });
-  assert.equal(res.status, 200);
-  assert.equal((await res.json()).text, 'Milk 50% off at Spar');
-});
+describe('access key', () => {
+  let s;
+  before(async () => { s = await start({ accessKey: 'test-key-123' }); });
+  after(() => s.stop());
 
-test('lists newest first and searches text', async () => {
-  const all = await (await fetch(`${base}/api/notes`)).json();
-  assert.deepEqual(all.map((n) => n.createdAt), [2000, 1000]);
-  const hits = await (await fetch(`${base}/api/notes?q=GATE`)).json();
-  assert.equal(hits.length, 1);
-  assert.equal(hits[0].text, 'Broken gate at depot');
-  // % is a wildcard in SQL; the search must treat it as a plain character.
-  const pct = await (await fetch(`${base}/api/notes?q=${encodeURIComponent('%')}`)).json();
-  assert.equal(pct.length, 1);
-  assert.equal((await (await fetch(`${base}/api/notes?q=nothing-here`)).json()).length, 0);
-});
+  test('blocks the API and photos without the key', async () => {
+    assert.equal((await fetch(`${s.base}/api/notes`)).status, 401);
+    assert.equal((await fetch(`${s.base}/photos/11111111-aaaa-bbbb-cccc-000000000001`)).status, 401);
+    const res = await fetch(`${s.base}/api/notes`, {
+      method: 'POST', body: form({ id: '22222222-aaaa-bbbb-cccc-000000000001', text: 'x', createdAt: 5 }),
+    });
+    assert.equal(res.status, 401);
+    assert.equal((await fetch(`${s.base}/api/notes`, { headers: { 'X-Access-Key': 'wrong' } })).status, 401);
+  });
 
-test('rejects bad input', async () => {
-  let res = await fetch(`${base}/api/notes`, { method: 'POST', body: form({ id: 'x', text: 'a', createdAt: 1 }) });
-  assert.equal(res.status, 400);
-  res = await fetch(`${base}/api/notes`, { method: 'POST', body: form({ id: '11111111-aaaa-bbbb-cccc-000000000009', text: 'a' }) });
-  assert.equal(res.status, 400);
-  res = await fetch(`${base}/api/notes/../../etc`);
-  assert.notEqual(res.status, 200);
-  res = await fetch(`${base}/photos/../notes.db`);
-  assert.notEqual(res.status, 200);
-});
+  test('the phone can send with the key header', async () => {
+    const res = await fetch(`${s.base}/api/notes`, {
+      method: 'POST', headers: { 'X-Access-Key': 'test-key-123' },
+      body: form({ id: '22222222-aaaa-bbbb-cccc-000000000001', text: 'From the phone', createdAt: 5 }, JPEG),
+    });
+    assert.equal(res.status, 201);
+  });
 
-test('serves the website', async () => {
-  const res = await fetch(base + '/');
-  assert.equal(res.status, 200);
-  assert.match(await res.text(), /Notes and photos/);
+  test('the website logs in once and then sees notes and photos', async () => {
+    let res = await fetch(`${s.base}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'nope' }),
+    });
+    assert.equal(res.status, 401);
+    res = await fetch(`${s.base}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'test-key-123' }),
+    });
+    assert.equal(res.status, 200);
+    const cookie = res.headers.get('set-cookie').split(';')[0];
+    assert.ok(!cookie.includes('test-key-123'), 'the cookie must not hold the key itself');
+    const notes = await (await fetch(`${s.base}/api/notes`, { headers: { cookie } })).json();
+    assert.equal(notes[0].text, 'From the phone');
+    assert.equal((await fetch(s.base + notes[0].photoUrl, { headers: { cookie } })).status, 200);
+    // The website page and health check stay open so the key form can load.
+    assert.equal((await fetch(`${s.base}/`)).status, 200);
+    assert.equal((await fetch(`${s.base}/api/health`)).status, 200);
+  });
 });

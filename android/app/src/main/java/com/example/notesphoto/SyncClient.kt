@@ -24,7 +24,7 @@ class SyncClient(private val db: NoteDb) {
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    fun syncAll(serverAddress: String): Result {
+    fun syncAll(serverAddress: String, accessKey: String = ""): Result {
         val url = notesUrl(serverAddress)
             ?: return Result(0, 0, "Set the server address first (for example http://192.168.1.20:3000).")
 
@@ -40,16 +40,25 @@ class SyncClient(private val db: NoteDb) {
                 note.photoPath?.let(::File)?.takeIf { it.exists() }?.let { photo ->
                     form.addFormDataPart("photo", photo.name, photo.asRequestBody("image/jpeg".toMediaType()))
                 }
-                val request = Request.Builder().url(url).post(form.build()).build()
-                http.newCall(request).execute().use { response ->
+                val request = Request.Builder().url(url).post(form.build())
+                    .apply { if (accessKey.isNotBlank()) header("X-Access-Key", accessKey.trim()) }
+                    .build()
+                val stop = http.newCall(request).execute().use { response ->
                     if (response.isSuccessful) {
                         db.markSynced(note.id)
                         sent++
+                        false
+                    } else if (response.code == 401) {
+                        failed++
+                        lastError = "The server didn't accept the access key. Check it in settings."
+                        true
                     } else {
                         failed++
                         lastError = "The server answered ${response.code}."
+                        false
                     }
                 }
+                if (stop) break
             } catch (e: Exception) {
                 failed++
                 lastError = "Couldn't reach the server: ${e.message ?: e.javaClass.simpleName}"

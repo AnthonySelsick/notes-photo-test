@@ -1,0 +1,10 @@
+{
+  "name": "notes-photo-test",
+  "private": true,
+  "description": "Lets Azure App Service run the website straight from this repo: installing here installs the server, and npm start runs it.",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "postinstall": "npm --prefix server ci --omit=dev --no-audit --no-fund",
+    "start": "node server/server.js"
+  }
+}
