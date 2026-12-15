@@ -183,6 +183,8 @@ private fun AppShell(db: NoteDb, onOpen: (String) -> Unit, onNew: (camera: Boole
         scope.launch {
             val result = withContext(Dispatchers.IO) { SyncClient(db).syncAll(serverAddress(context), accessKey(context)) }
             syncing = false
+            // Keep the address the website moved the app to, such as https in place of http.
+            result.movedTo?.let { saveSettings(context, it, accessKey(context)) }
             reload++
             val message = when {
                 result.error != null && result.sent > 0 -> "Sent ${result.sent}. ${result.error}"
@@ -309,7 +311,7 @@ private fun AppShell(db: NoteDb, onOpen: (String) -> Unit, onNew: (camera: Boole
                     onSettings = { pageName = Page.Settings.name },
                 )
                 Page.Notes -> NotesScreen(db, reload, inner, onOpen = onOpen)
-                Page.Settings -> SettingsScreen(inner, onSaved = {
+                Page.Settings -> SettingsScreen(db, inner, onSaved = {
                     pageName = Page.Home.name
                     scope.launch { snackbar.showSnackbar("Settings saved.") }
                 })

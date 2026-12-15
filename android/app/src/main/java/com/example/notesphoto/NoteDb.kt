@@ -19,7 +19,7 @@ data class Note(
  * The phone's own store: one SQLite table, read and written with plain SQL so it is
  * easy to see what is going on. Search is a case-insensitive match on the note text.
  */
-class NoteDb(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 1) {
+class NoteDb(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -37,7 +37,9 @@ class NoteDb(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 1) 
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Version 1 is the only version so far.
+        // Version 2 fixed sending: notes that version 1 marked as sent may not have reached
+        // the website, so send them all again. Sending a note twice is harmless.
+        if (oldVersion < 2) db.execSQL("UPDATE notes SET synced = 0")
     }
 
     fun list(query: String): List<Note> {
@@ -77,6 +79,11 @@ class NoteDb(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 1) 
 
     fun markSynced(id: String) {
         writableDatabase.execSQL("UPDATE notes SET synced = 1 WHERE id = ?", arrayOf(id))
+    }
+
+    /** Marks every note as not sent, for example after switching to a new website. */
+    fun markAllUnsynced() {
+        writableDatabase.execSQL("UPDATE notes SET synced = 0")
     }
 
     fun delete(id: String) {

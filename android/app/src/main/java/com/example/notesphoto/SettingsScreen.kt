@@ -27,7 +27,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun SettingsScreen(modifier: Modifier, onSaved: () -> Unit) {
+internal fun SettingsScreen(db: NoteDb, modifier: Modifier, onSaved: () -> Unit) {
     val context = LocalContext.current
     var address by rememberSaveable { mutableStateOf(serverAddress(context)) }
     var key by rememberSaveable { mutableStateOf(accessKey(context)) }
@@ -60,6 +60,8 @@ internal fun SettingsScreen(modifier: Modifier, onSaved: () -> Unit) {
         Button(
             onClick = {
                 if (address.isBlank() || SyncClient.notesUrl(address) != null) {
+                    // A different website starts empty, so everything goes to it on the next send.
+                    if (address.trim().trimEnd('/') != serverAddress(context).trim().trimEnd('/')) db.markAllUnsynced()
                     saveSettings(context, address, key)
                     onSaved()
                 } else {
