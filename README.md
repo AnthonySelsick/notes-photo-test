@@ -26,6 +26,8 @@ The server reads two settings:
 | `AZURE_SQL_CONNECTION_STRING` | The database's "ADO.NET (SQL authentication)" connection string from the Azure portal, with the password filled in. Notes and photos are both stored there; the tables are created on first use. |
 | `ACCESS_KEY` | A passphrase you make up. The phone app sends it, and the website asks for it once per browser. On Azure the server won't start without it. |
 
+A connection string added under **Connection strings** in the portal (any name, type SQLAzure) works too, in place of `AZURE_SQL_CONNECTION_STRING`.
+
 If pasting the long connection string is awkward (on a phone, say), leave it out and add four short settings instead:
 
 | Setting | What it is |

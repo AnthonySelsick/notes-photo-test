@@ -22,3 +22,14 @@ test('four short settings make a config', () => {
 test('a missing short setting is named', () => {
   assert.throws(() => sqlSettings({ AZURE_SQL_SERVER: 's', AZURE_SQL_USER: 'u' }), /AZURE_SQL_DATABASE, AZURE_SQL_PASSWORD are missing/);
 });
+
+test('a string from the portal Connection strings section is used', () => {
+  assert.strictEqual(sqlSettings({ SQLAZURECONNSTR_DefaultConnection: 'Server=a' }), 'Server=a');
+  assert.strictEqual(sqlSettings({ SQLCONNSTR_Other: 'Server=b' }), 'Server=b');
+  assert.strictEqual(sqlSettings({ SQLAZURECONNSTR_Zeta: 'Server=z', SQLAZURECONNSTR_DefaultConnection: 'Server=d' }), 'Server=d');
+  assert.strictEqual(sqlSettings({ AZURE_SQL_CONNECTION_STRING: 'Server=c', SQLAZURECONNSTR_DefaultConnection: 'Server=d' }), 'Server=c');
+});
+
+test('a leftover password placeholder is caught', () => {
+  assert.throws(() => sqlSettings({ SQLAZURECONNSTR_DefaultConnection: 'Server=a;Password={your_password};' }), /your_password/);
+});
