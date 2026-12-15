@@ -3,6 +3,8 @@ const multer = require('multer');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { openDb } = require('./db');
+const { createLive } = require('./live');
+const { createPush } = require('./push');
 
 const ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
 const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -27,9 +29,12 @@ function readCookie(req, name) {
  * sqlConnectionString: Azure SQL connection string or mssql config object; when set, Azure SQL is used.
  * accessKey: when set, the phone must send it (X-Access-Key header) and the website
  *   asks for it once per browser. Leave unset only on your own computer.
+ * push: from createPush(); sends a Firebase push when a note is saved. Off when not given.
  */
-function createApp({ dataDir, sqlConnectionString, accessKey }) {
+function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
   const db = openDb({ dataDir, sqlConnectionString });
+  const live = createLive();
+  push = push || createPush(null);
   const cookieValue = accessKey ? sha256('website:' + accessKey) : null;
 
   const upload = multer({
@@ -54,7 +59,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey }) {
   app.get('/api/health', wrap(async (_req, res) => {
     try {
       await db.check();
-      res.json({ ok: true, database: db.kind, accessKeyRequired: Boolean(accessKey) });
+      res.json({ ok: true, database: db.kind, accessKeyRequired: Boolean(accessKey), push: push.enabled });
     } catch {
       res.status(503).json({ ok: false, database: db.kind, error: 'The database is not reachable yet.' });
     }
@@ -101,6 +106,9 @@ function createApp({ dataDir, sqlConnectionString, accessKey }) {
     res.json((await db.listNotes(q)).map(toJson));
   }));
 
+  // Live updates: an event the moment any note is saved. See live.js.
+  app.get('/api/events', live.handler);
+
   app.get('/api/notes/:id', wrap(async (req, res) => {
     const note = ID_PATTERN.test(req.params.id) ? await db.getNote(req.params.id) : null;
     if (!note) return res.status(404).json({ error: 'Not found' });
@@ -121,6 +129,8 @@ function createApp({ dataDir, sqlConnectionString, accessKey }) {
     const photo = req.file ? { contentType: req.file.mimetype, data: req.file.buffer } : null;
     const saved = await db.saveNote({ id, text, createdAt, photo });
     res.status(existed ? 200 : 201).json(toJson(saved));
+    live.noteSaved(saved);
+    push.noteSaved(saved);
   }));
 
   app.get('/photos/:id', wrap(async (req, res) => {
@@ -142,6 +152,8 @@ function createApp({ dataDir, sqlConnectionString, accessKey }) {
   });
 
   app.locals.db = db;
+  app.locals.live = live;
+  app.locals.push = push;
   return app;
 }
 

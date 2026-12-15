@@ -71,6 +71,18 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val db by lazy { NoteDb.shared(applicationContext) }
 
+    override fun onStart() {
+        super.onStart()
+        // Instant updates while the app is on screen.
+        LiveUpdates.start(this)
+        Push.setup(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        LiveUpdates.stop()
+    }
+
     override fun onResume() {
         super.onResume()
         // Opening the app catches up both ways, and keeps the background sync scheduled.

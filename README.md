@@ -85,6 +85,18 @@ If Android Studio offers to update the Gradle plugin or library versions, that's
 - If the website can't be reached it tries again with growing gaps.
 - If the same note was changed on the phone and on the website, the phone's unsent change wins.
 - **Sync automatically** in Server settings turns it off; **Sync now** still works.
+
+## Instant updates
+
+- **While the app or website is open:** each keeps a connection to `GET /api/events` (Server-Sent Events). When a phone saves a note, the website tells every open app and browser at once, and they fetch it. Nothing to set up.
+- **With the app closed:** the website sends a Firebase Cloud Messaging push, which wakes the app to sync. The push only says "sync now"; the note itself is fetched from the website with the access key. This needs a free Firebase project, set up once:
+  1. Go to the Firebase console (console.firebase.google.com), sign in with a Google account and add a project. Google Analytics isn't needed.
+  2. In the project, add an **Android** app with the package name `com.example.notesphoto`. Download `google-services.json`; skip the remaining steps of that page.
+  3. In this GitHub repo, open the `android/app` folder, choose **Add file > Upload files**, drop in `google-services.json` and commit. GitHub builds a new APK with push on. This file identifies the app and isn't a password.
+  4. In Firebase, open **Project settings > Service accounts** and choose **Generate new private key**. This file *is* a secret: keep it off GitHub and out of chats.
+  5. In the Azure portal, open the web app, then **Settings > Environment variables**, and add `FIREBASE_SERVICE_ACCOUNT` with the whole contents of that key file as the value (open it in Notepad, select all, copy). If one long value won't paste, add three settings instead, copied from the file: `FIREBASE_PROJECT_ID` (project_id), `FIREBASE_CLIENT_EMAIL` (client_email) and `FIREBASE_PRIVATE_KEY` (private_key: everything between its quote marks). Apply, and let the site restart.
+  6. Check `/api/health` on the website: it says `"push":true`. Install the new APK; Server settings then says notes arrive "even with the app closed".
+- Live updates go out from the one website instance a phone is connected to. With several Azure instances, the push still reaches every phone.
 - The phone asks the server for `GET /api/notes?since=<time>`, which lists what changed since then, oldest first.
 
 ## Tests
@@ -101,7 +113,7 @@ Covers saving with and without a photo, replacing a photo, updating a note sent 
 - One shared access key rather than personal sign-ins.
 - The app still allows plain `http`, so it can reach a server on your own network. Azure gives the site `https`.
 - Deleting a note, or removing its photo, doesn't sync.
-- Another phone's notes arrive at the next check, not instantly. Instant updates would need push notifications (for example Firebase Cloud Messaging).
+- New notes sync quietly; the phone doesn't show a notification for them.
 - No paging, so it's meant for hundreds of notes, not millions.
 
 ## Moving towards the real build
@@ -119,10 +131,14 @@ android/                         Android app (Kotlin, Jetpack Compose)
   app/src/main/java/.../Photos.kt         camera/gallery photos, rotated and shrunk to 1600 px
   app/src/main/java/.../SyncClient.kt     sends unsent notes and fetches what changed on the server
   app/src/main/java/.../AutoSync.kt       background sync with WorkManager, and the sync settings
+  app/src/main/java/.../LiveUpdates.kt    instant updates while the app is open
+  app/src/main/java/.../Push.kt           Firebase push for when the app is closed
 package.json       lets Azure App Service install and start the server from the repo root
 server/
   server.js        starts the server and reads the settings
-  app.js           API: GET /api/notes?q=, GET /api/notes?since=, GET /api/notes/:id, POST /api/notes, GET /photos/:id, access key
+  live.js          live updates for open apps and browsers
+  push.js          Firebase push, on when the Firebase settings are there
+  app.js           API: GET /api/notes?q=, GET /api/notes?since=, GET /api/events (live), GET /api/notes/:id, POST /api/notes, GET /photos/:id, access key
   db.js            picks Azure SQL or SQLite
   db-sqlserver.js  Azure SQL / SQL Server tables and queries
   db-sqlite.js     local SQLite tables and queries

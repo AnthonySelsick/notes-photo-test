@@ -35,6 +35,7 @@ internal fun SettingsScreen(db: NoteDb, modifier: Modifier, onSaved: () -> Unit)
     var address by rememberSaveable { mutableStateOf(SyncPrefs.address(context)) }
     var key by rememberSaveable { mutableStateOf(SyncPrefs.key(context)) }
     var auto by rememberSaveable { mutableStateOf(SyncPrefs.auto(context)) }
+    val pushReady = remember { Push.available(context) }
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -65,8 +66,13 @@ internal fun SettingsScreen(db: NoteDb, modifier: Modifier, onSaved: () -> Unit)
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("Sync automatically", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Sends a note as soon as you save it, picks up new notes when you open the app " +
-                        "and about every 15 minutes, and catches up when you're back online.",
+                    "Sends a note as soon as you save it, and catches up when you're back online. " +
+                        if (pushReady) {
+                            "New notes from other phones arrive instantly, even with the app closed."
+                        } else {
+                            "New notes from other phones arrive instantly while the app is open, " +
+                                "and about every 15 minutes when it's closed."
+                        },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -80,6 +86,8 @@ internal fun SettingsScreen(db: NoteDb, modifier: Modifier, onSaved: () -> Unit)
                     SyncPrefs.save(context, db, address, key, auto)
                     AutoSync.schedule(context)
                     AutoSync.request(context)
+                    LiveUpdates.restart(context)
+                    Push.setup(context)
                     onSaved()
                 } else {
                     Toast.makeText(context, "That doesn't look like a web address.", Toast.LENGTH_SHORT).show()

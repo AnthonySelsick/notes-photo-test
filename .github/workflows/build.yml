@@ -81,3 +81,26 @@ jobs:
             --title "Latest test build" \
             --notes "Built from ${GITHUB_SHA::7}. Tap notes-photo.apk to download and install it on your phone." \
             --target "$GITHUB_SHA"
+      # Makes sure the app still builds once google-services.json from a Firebase project is
+      # added, using a stand-in file that is thrown away. Skipped once the real file is in the repo.
+      - name: Check the build with Firebase turned on
+        if: hashFiles('android/app/google-services.json') == ''
+        run: |
+          cat > app/google-services.json <<'JSON'
+          {
+            "project_info": { "project_number": "123456789012", "project_id": "build-check", "storage_bucket": "build-check.appspot.com" },
+            "client": [{
+              "client_info": {
+                "mobilesdk_app_id": "1:123456789012:android:0123456789abcdef",
+                "android_client_info": { "package_name": "com.example.notesphoto" }
+              },
+              "oauth_client": [],
+              "api_key": [{ "current_key": "build-check-only" }],
+              "services": { "appinvite_service": { "other_platform_oauth_client": [] } }
+            }],
+            "configuration_version": "1"
+          }
+          JSON
+          ./gradlew assembleDebug --no-daemon
+          rm app/google-services.json
+

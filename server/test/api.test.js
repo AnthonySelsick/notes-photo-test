@@ -24,7 +24,9 @@ async function start(options) {
   const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
   return {
     base: `http://127.0.0.1:${server.address().port}`,
+    app,
     async stop() {
+      app.locals.live.close();
       server.close();
       await app.locals.db.close();
       fs.rmSync(dataDir, { recursive: true, force: true });
@@ -37,6 +39,30 @@ function form(fields, photo, type = 'image/jpeg') {
   for (const [k, v] of Object.entries(fields)) fd.append(k, String(v));
   if (photo) fd.append('photo', new Blob([photo], { type }), 'p.jpg');
   return fd;
+}
+
+// Reads a Server-Sent Events stream until it has an event with the given name.
+async function nextEvent(reader, name, timeoutMs = 3000) {
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop();
+    for (const block of blocks) {
+      const lines = block.split('\n');
+      const event = lines.find((l) => l.startsWith('event: '))?.slice(7);
+      const data = lines.find((l) => l.startsWith('data: '))?.slice(6);
+      if (event === name) return JSON.parse(data);
+    }
+    if (Date.now() > deadline) throw new Error(`no ${name} event`);
+    const { value, done } = await Promise.race([
+      reader.read(),
+      new Promise((r) => setTimeout(() => r({ value: undefined, done: false }), deadline - Date.now() + 10)),
+    ]);
+    if (done) throw new Error('stream ended');
+    if (value) buffer += decoder.decode(value, { stream: true });
+  }
 }
 
 describe(`notes API on ${sqlConnectionString ? 'SQL Server' : 'SQLite'}`, () => {
@@ -182,5 +208,44 @@ describe('access key', () => {
     // The website page and health check stay open so the key form can load.
     assert.equal((await fetch(`${s.base}/`)).status, 200);
     assert.equal((await fetch(`${s.base}/api/health`)).status, 200);
+  });
+});
+
+describe('live updates and push', () => {
+  let s;
+  const pushed = [];
+  before(async () => {
+    s = await start({ accessKey: 'k-live', push: { enabled: true, noteSaved: (n) => pushed.push(n.id) } });
+  });
+  after(() => s.stop());
+
+  test('the events stream needs the access key', async () => {
+    const res = await fetch(`${s.base}/api/events`);
+    assert.equal(res.status, 401);
+  });
+
+  test('an open stream hears about a saved note straight away, and push is told too', async () => {
+    const controller = new AbortController();
+    const res = await fetch(`${s.base}/api/events`, { headers: { 'X-Access-Key': 'k-live' }, signal: controller.signal });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /text\/event-stream/);
+    const reader = res.body.getReader();
+    const id = '33333333-aaaa-bbbb-cccc-000000000001';
+    const waiting = nextEvent(reader, 'note');
+    const post = await fetch(`${s.base}/api/notes`, {
+      method: 'POST', headers: { 'X-Access-Key': 'k-live' }, body: form({ id, text: 'live', createdAt: 5 }),
+    });
+    assert.equal(post.status, 201);
+    const event = await waiting;
+    assert.equal(event.id, id);
+    assert.ok(event.receivedAt > 0);
+    assert.equal(Object.keys(event).includes('text'), false);
+    assert.deepEqual(pushed, [id]);
+    controller.abort();
+  });
+
+  test('health says whether push is on', async () => {
+    const res = await fetch(`${s.base}/api/health`);
+    assert.equal((await res.json()).push, true);
   });
 });

@@ -23,6 +23,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Receives the "sync now" push from Firebase. Does nothing until Firebase is set up. -->
+        <service
+            android:name=".NotesMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
         <!-- Lets the camera app write the photo straight into this app's private storage. -->
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -26,6 +26,7 @@ login.addEventListener('submit', async (e) => {
     login.hidden = true;
     search.disabled = false;
     load();
+    listen();
   } else {
     error.textContent = res && res.status === 401 ? 'That key is not right.' : 'Could not reach the server.';
   }
@@ -117,7 +118,26 @@ search.addEventListener('input', () => {
   }, 250);
 });
 
+// Live updates: the server tells the page the moment a phone saves a note.
+let events = null;
+let missed = false;
+function listen() {
+  if (events || !window.EventSource) return;
+  events = new EventSource('/api/events');
+  events.addEventListener('note', () => {
+    if (document.hidden || viewer.open) { missed = true; return; }
+    clearTimeout(timer);
+    timer = setTimeout(load, 200);
+  });
+  // The browser reconnects by itself; after a gap, catch up on anything missed.
+  events.addEventListener('open', () => { if (login.hidden) load(); });
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && missed) { missed = false; load(); }
+});
+viewer.addEventListener('close', () => { if (missed) { missed = false; load(); } });
+
 search.value = new URLSearchParams(location.search).get('q') || '';
-load();
-// Pick up new notes from the phone without a reload.
-setInterval(() => { if (!document.hidden && !viewer.open && login.hidden) load(); }, 10000);
+load().then(() => { if (login.hidden) listen(); });
+// A slower check as well, in case live updates can't get through.
+setInterval(() => { if (!document.hidden && !viewer.open && login.hidden) load(); }, 60000);

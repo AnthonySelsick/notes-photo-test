@@ -2,6 +2,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { createApp } = require('./app');
 const { sqlSettings } = require('./sql-config');
+const { createPush, firebaseSettings } = require('./push');
 
 const port = Number(process.env.PORT) || 3000;
 let sqlConnectionString;
@@ -10,6 +11,13 @@ try {
 } catch (err) {
   console.error(err.message);
   process.exit(1);
+}
+let firebase = null;
+try {
+  firebase = firebaseSettings();
+} catch (err) {
+  // A mistake in the push settings shouldn't take the website down; it just runs without push.
+  console.error(`${err.message} Push is off until it's fixed.`);
 }
 const accessKey = process.env.ACCESS_KEY || '';
 const dataDir = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -20,10 +28,11 @@ if (onAzure && !accessKey) {
   process.exit(1);
 }
 
-const app = createApp({ dataDir, sqlConnectionString, accessKey });
+const app = createApp({ dataDir, sqlConnectionString, accessKey, push: createPush(firebase) });
 
 app.listen(port, () => {
   console.log(sqlConnectionString ? 'Notes server running on Azure SQL.' : `Notes server running. Data is kept in ${dataDir}`);
+  console.log(firebase ? 'Firebase push is on.' : 'Firebase push is off: phones get new notes instantly while the app is open, and every 15 minutes otherwise.');
   if (onAzure) return;
   console.log(`Open the website on this computer:  http://localhost:${port}`);
   const addresses = Object.values(os.networkInterfaces())
