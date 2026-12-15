@@ -2,7 +2,7 @@
 
 A small trial of a phone app plus a website:
 
-- **Android app** (`android/`): write a note, take or choose a photo, and keep them in a searchable list stored in SQLite on the phone. It opens on a home page with recent notes and shortcut tiles, has a side menu (Home, All notes, New note, Photo note, Send to website, Server settings, About), and **Send to website** copies new and changed notes to the server.
+- **Android app** (`android/`): write a note, take or choose a photo, and keep them in a searchable list stored in SQLite on the phone. It opens on a home page with recent notes and shortcut tiles, has a side menu (Home, All notes, New note, Photo note, Sync now, Server settings, About), and syncs with the server by itself: a note goes up as soon as it's saved, and notes from other phones come down.
 - **Server and website** (`server/`): a small Node.js server that receives the notes and photos, keeps them in a database, and serves a website where you can browse and search them. On Azure the database is Azure SQL; on your own computer it's a local SQLite file.
 
 ## How it fits together
@@ -74,7 +74,18 @@ If Android Studio offers to update the Gradle plugin or library versions, that's
 1. In the app, open the menu (top left), tap **Server settings**, and enter the website address (your Azure site's https address, or the one your computer prints) and the access key, if the server has one.
 2. Tap **New note** or **Photo note** on the home page, type something, add a photo, then **Save**.
 3. Open **All notes** and use the search box to filter the list. Notes not sent yet say "not sent yet".
-4. Tap **Send to website**. Refresh the website (it also refreshes itself every 10 seconds) and search there too.
+4. The note goes to the website by itself a moment after you save it. Refresh the website (it also refreshes itself every 10 seconds) and search there too.
+5. Put the same address and key in the app on a second phone: it picks up the first phone's notes and photos.
+
+## Auto sync
+
+- Runs with Android's WorkManager, so it carries on with the app closed.
+- Sends a note right after it's saved, and catches up when the app opens.
+- Checks the website about every 15 minutes in the background (the shortest Android allows), and as soon as the phone is back online if a sync was waiting.
+- If the website can't be reached it tries again with growing gaps.
+- If the same note was changed on the phone and on the website, the phone's unsent change wins.
+- **Sync automatically** in Server settings turns it off; **Sync now** still works.
+- The phone asks the server for `GET /api/notes?since=<time>`, which lists what changed since then, oldest first.
 
 ## Tests
 
@@ -89,7 +100,8 @@ Covers saving with and without a photo, replacing a photo, updating a note sent 
 
 - One shared access key rather than personal sign-ins.
 - The app still allows plain `http`, so it can reach a server on your own network. Azure gives the site `https`.
-- Sync only goes from phone to server. Deleting a note on the phone, or removing its photo after it was sent, doesn't change the website.
+- Deleting a note, or removing its photo, doesn't sync.
+- Another phone's notes arrive at the next check, not instantly. Instant updates would need push notifications (for example Firebase Cloud Messaging).
 - No paging, so it's meant for hundreds of notes, not millions.
 
 ## Moving towards the real build
@@ -105,11 +117,12 @@ android/                         Android app (Kotlin, Jetpack Compose)
   app/src/main/java/.../MainActivity.kt   screens: list, search, add/edit, server address
   app/src/main/java/.../NoteDb.kt         SQLite table and search on the phone
   app/src/main/java/.../Photos.kt         camera/gallery photos, rotated and shrunk to 1600 px
-  app/src/main/java/.../SyncClient.kt     sends unsent notes to the server
+  app/src/main/java/.../SyncClient.kt     sends unsent notes and fetches what changed on the server
+  app/src/main/java/.../AutoSync.kt       background sync with WorkManager, and the sync settings
 package.json       lets Azure App Service install and start the server from the repo root
 server/
   server.js        starts the server and reads the settings
-  app.js           API: GET /api/notes?q=, GET /api/notes/:id, POST /api/notes, GET /photos/:id, access key
+  app.js           API: GET /api/notes?q=, GET /api/notes?since=, GET /api/notes/:id, POST /api/notes, GET /photos/:id, access key
   db.js            picks Azure SQL or SQLite
   db-sqlserver.js  Azure SQL / SQL Server tables and queries
   db-sqlite.js     local SQLite tables and queries

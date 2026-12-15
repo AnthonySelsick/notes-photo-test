@@ -107,6 +107,14 @@ function open(connectionString) {
       );
       return result.recordset.map(toNote);
     },
+    async listChanged(since, limit = 500) {
+      const p = await pool();
+      const result = await p.request()
+        .input('since', sql.BigInt, since)
+        .input('limit', sql.Int, limit)
+        .query(`${SELECT.replace('SELECT', 'SELECT TOP (@limit)')} WHERE n.received_at >= @since ORDER BY n.received_at, n.id`);
+      return result.recordset.map(toNote);
+    },
     async getPhoto(id) {
       const p = await pool();
       const result = await p.request().input('id', sql.NVarChar(64), id)

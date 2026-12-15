@@ -1,6 +1,5 @@
 package com.example.notesphoto
 
-import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -61,12 +60,23 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
-    private val db by lazy { NoteDb(applicationContext) }
+    private val db by lazy { NoteDb.shared(applicationContext) }
+
+    override fun onResume() {
+        super.onResume()
+        // Opening the app catches up both ways, and keeps the background sync scheduled.
+        AutoSync.schedule(this)
+        AutoSync.request(this)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -126,25 +136,6 @@ private fun AppTheme(content: @Composable () -> Unit) {
 /** The gradient used for the home page banner and the menu header. */
 internal val BrandGradient = Brush.linearGradient(listOf(Indigo, Color(0xFF7C3AED), Pink))
 
-// ---------------------------------------------------------------- settings storage
-
-private const val PREFS = "settings"
-private const val KEY_SERVER = "server_address"
-private const val KEY_ACCESS = "access_key"
-
-internal fun serverAddress(context: Context): String =
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SERVER, "") ?: ""
-
-internal fun accessKey(context: Context): String =
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ACCESS, "") ?: ""
-
-internal fun saveSettings(context: Context, address: String, key: String) {
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        .putString(KEY_SERVER, address.trim())
-        .putString(KEY_ACCESS, key.trim())
-        .apply()
-}
-
 // ---------------------------------------------------------------- menu and pages
 
 private enum class Page(val title: String, val icon: ImageVector) {
@@ -163,8 +154,23 @@ private fun AppShell(db: NoteDb, onOpen: (String) -> Unit, onNew: (camera: Boole
     val snackbar = remember { SnackbarHostState() }
     var pageName by rememberSaveable { mutableStateOf(Page.Home.name) }
     val page = Page.valueOf(pageName)
-    var syncing by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
+
+    // Background sync runs in WorkManager; watch it to show progress and refresh the lists.
+    val workManager = remember { WorkManager.getInstance(context) }
+    val runs by workManager.getWorkInfosForUniqueWorkFlow(AutoSync.NOW).collectAsState(initial = emptyList())
+    val syncing = runs.any { it.state == WorkInfo.State.RUNNING }
+    val currentSyncing by rememberUpdatedState(syncing)
+    var manual by remember { mutableStateOf(false) }
+    LaunchedEffect(syncing) {
+        if (!syncing) {
+            reload++
+            if (manual) {
+                manual = false
+                SyncPrefs.lastMessage(context)?.let { snackbar.showSnackbar(it) }
+            }
+        }
+    }
 
     fun go(to: Page) {
         pageName = to.name
@@ -172,28 +178,19 @@ private fun AppShell(db: NoteDb, onOpen: (String) -> Unit, onNew: (camera: Boole
     }
 
     fun sync() {
-        if (syncing) return
         scope.launch { drawer.close() }
-        if (serverAddress(context).isBlank()) {
+        if (SyncPrefs.address(context).isBlank()) {
             pageName = Page.Settings.name
             scope.launch { snackbar.showSnackbar("Add your website's address first.") }
             return
         }
-        syncing = true
+        manual = true
+        AutoSync.request(context, force = true)
         scope.launch {
-            val result = withContext(Dispatchers.IO) { SyncClient(db).syncAll(serverAddress(context), accessKey(context)) }
-            syncing = false
-            // Keep the address the website moved the app to, such as https in place of http.
-            result.movedTo?.let { saveSettings(context, it, accessKey(context)) }
-            reload++
-            val message = when {
-                result.error != null && result.sent > 0 -> "Sent ${result.sent}. ${result.error}"
-                result.error != null -> result.error
-                result.sent == 0 -> "Everything is already on the website."
-                result.sent == 1 -> "Sent 1 note."
-                else -> "Sent ${result.sent} notes."
+            delay(4000)
+            if (manual && !currentSyncing) {
+                snackbar.showSnackbar("Waiting for a connection. It'll sync when you're back online.")
             }
-            snackbar.showSnackbar(message)
         }
     }
 
@@ -248,7 +245,7 @@ private fun AppShell(db: NoteDb, onOpen: (String) -> Unit, onNew: (camera: Boole
                     modifier = itemPadding,
                 )
                 NavigationDrawerItem(
-                    label = { Text(if (syncing) "Sending…" else "Send to website") },
+                    label = { Text(if (syncing) "Syncing…" else "Sync now") },
                     icon = { Icon(AppIcons.Upload, contentDescription = null) },
                     selected = false,
                     onClick = { sync() },
@@ -281,7 +278,7 @@ private fun AppShell(db: NoteDb, onOpen: (String) -> Unit, onNew: (camera: Boole
                             CircularProgressIndicator(Modifier.padding(end = 16.dp).size(22.dp), strokeWidth = 2.dp)
                         } else if (page == Page.Home || page == Page.Notes) {
                             IconButton(onClick = { sync() }) {
-                                Icon(AppIcons.Upload, contentDescription = "Send to website")
+                                Icon(AppIcons.Upload, contentDescription = "Sync now")
                             }
                         }
                     },

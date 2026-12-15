@@ -133,6 +133,8 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
                 db.save(updated)
                 if (original?.photoPath != null && original.photoPath != photoPath) Photos.delete(original.photoPath)
             }
+            // Send it straight away, or as soon as the phone is back online.
+            AutoSync.request(context)
             onDone()
         }
     }

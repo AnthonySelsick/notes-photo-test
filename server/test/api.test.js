@@ -104,6 +104,26 @@ describe(`notes API on ${sqlConnectionString ? 'SQL Server' : 'SQLite'}`, () => 
     assert.equal((await (await fetch(`${s.base}/api/notes?q=nothing-here`)).json()).length, 0);
   });
 
+  test('lists what changed since a time, oldest first, for the phone', async () => {
+    const all = await (await fetch(`${s.base}/api/notes?since=0`)).json();
+    assert.equal(all.length, 2);
+    assert.ok(all[0].receivedAt <= all[1].receivedAt);
+    const last = all[1];
+    // Asking from the last time seen gives at least that note again, and nothing older.
+    const again = await (await fetch(`${s.base}/api/notes?since=${last.receivedAt}`)).json();
+    assert.ok(again.some((n) => n.id === last.id));
+    assert.ok(again.every((n) => n.receivedAt >= last.receivedAt));
+    // A changed note comes back with a newer time.
+    await new Promise((r) => setTimeout(r, 5));
+    const res = await fetch(`${s.base}/api/notes`, { method: 'POST', body: form({ id: all[0].id, text: all[0].text + ' (edited)', createdAt: all[0].createdAt }) });
+    assert.equal(res.status, 200);
+    const later = await (await fetch(`${s.base}/api/notes?since=${last.receivedAt + 1}`)).json();
+    assert.deepEqual(later.map((n) => n.text), [all[0].text + ' (edited)']);
+    const withPhoto = all.find((n) => n.photoUrl);
+    if (withPhoto) assert.ok(withPhoto.photoUrl.endsWith(`v=${withPhoto.photoVersion}`));
+    assert.equal((await fetch(`${s.base}/api/notes?since=abc`)).status, 400);
+  });
+
   test('rejects bad input', async () => {
     let res = await fetch(`${s.base}/api/notes`, { method: 'POST', body: form({ id: 'x', text: 'a', createdAt: 1 }) });
     assert.equal(res.status, 400);

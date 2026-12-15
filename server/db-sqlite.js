@@ -40,6 +40,7 @@ function open(dataDir) {
     get: db.prepare(`${select} WHERE n.id = ?`),
     list: db.prepare(`${select} ORDER BY n.created_at DESC LIMIT ?`),
     search: db.prepare(`${select} WHERE n.text LIKE ? ESCAPE '\\' ORDER BY n.created_at DESC LIMIT ?`),
+    changed: db.prepare(`${select} WHERE n.received_at >= ? ORDER BY n.received_at, n.id LIMIT ?`),
     photo: db.prepare('SELECT content_type, data, updated_at FROM note_photos WHERE note_id = ?'),
   };
 
@@ -77,6 +78,9 @@ function open(dataDir) {
       if (!text) return q.list.all(limit).map(toNote);
       const pattern = `%${text.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
       return q.search.all(pattern, limit).map(toNote);
+    },
+    async listChanged(since, limit = 500) {
+      return q.changed.all(since, limit).map(toNote);
     },
     async getPhoto(id) {
       const r = q.photo.get(id);

@@ -4,6 +4,7 @@ import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -13,6 +14,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -20,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -29,15 +32,16 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun SettingsScreen(db: NoteDb, modifier: Modifier, onSaved: () -> Unit) {
     val context = LocalContext.current
-    var address by rememberSaveable { mutableStateOf(serverAddress(context)) }
-    var key by rememberSaveable { mutableStateOf(accessKey(context)) }
+    var address by rememberSaveable { mutableStateOf(SyncPrefs.address(context)) }
+    var key by rememberSaveable { mutableStateOf(SyncPrefs.key(context)) }
+    var auto by rememberSaveable { mutableStateOf(SyncPrefs.auto(context)) }
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(
-            "Notes are sent to your website when you tap Send to website.",
+            "Your notes sync with your website, so every phone set up with the same address sees the same notes.",
             style = MaterialTheme.typography.bodyLarge,
         )
         OutlinedTextField(
@@ -57,12 +61,25 @@ internal fun SettingsScreen(db: NoteDb, modifier: Modifier, onSaved: () -> Unit)
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
         )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Sync automatically", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Sends a note as soon as you save it, picks up new notes when you open the app " +
+                        "and about every 15 minutes, and catches up when you're back online.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = auto, onCheckedChange = { auto = it })
+        }
         Button(
             onClick = {
                 if (address.isBlank() || SyncClient.notesUrl(address) != null) {
-                    // A different website starts empty, so everything goes to it on the next send.
-                    if (address.trim().trimEnd('/') != serverAddress(context).trim().trimEnd('/')) db.markAllUnsynced()
-                    saveSettings(context, address, key)
+                    // A different website starts from scratch: everything goes up and comes down.
+                    SyncPrefs.save(context, db, address, key, auto)
+                    AutoSync.schedule(context)
+                    AutoSync.request(context)
                     onSaved()
                 } else {
                     Toast.makeText(context, "That doesn't look like a web address.", Toast.LENGTH_SHORT).show()
@@ -93,7 +110,7 @@ internal fun AboutScreen(modifier: Modifier) {
                 if (version.isNotEmpty()) Text("Version $version", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     "A small test app. Notes and photos are kept on this phone in SQLite and can be searched. " +
-                        "Send to website copies them to your website, where you can view and search them too.",
+                        "They sync with your website, where you can view and search them too.",
                 )
             }
         }

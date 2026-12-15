@@ -48,6 +48,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey }) {
     createdAt: n.createdAt,
     receivedAt: n.receivedAt,
     photoUrl: n.photoVersion ? `/photos/${n.id}?v=${n.photoVersion}` : null,
+    photoVersion: n.photoVersion || null,
   });
 
   app.get('/api/health', wrap(async (_req, res) => {
@@ -88,7 +89,14 @@ function createApp({ dataDir, sqlConnectionString, accessKey }) {
   app.use(['/api', '/photos'], requireKey);
 
   // List notes, newest first. ?q= searches the note text.
+  // ?since=<receivedAt> is for the phone: notes added or changed at or after that time,
+  // oldest first, so it can pick up where it left off. Without it: newest first, with search.
   app.get('/api/notes', wrap(async (req, res) => {
+    if (req.query.since !== undefined) {
+      const since = Number(req.query.since);
+      if (!Number.isSafeInteger(since) || since < 0) return res.status(400).json({ error: 'since is invalid' });
+      return res.json((await db.listChanged(since)).map(toJson));
+    }
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 200) : '';
     res.json((await db.listNotes(q)).map(toJson));
   }));

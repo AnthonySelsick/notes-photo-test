@@ -13,13 +13,25 @@ data class Note(
     val photoPath: String?,
     val createdAt: Long = System.currentTimeMillis(),
     val synced: Boolean = false,
+    /** The website's version of this note's photo, once known. Saves downloading it again. */
+    val remotePhotoVersion: Long? = null,
 )
 
 /**
  * The phone's own store: one SQLite table, read and written with plain SQL so it is
  * easy to see what is going on. Search is a case-insensitive match on the note text.
  */
-class NoteDb(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 2) {
+class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 3) {
+
+    companion object {
+        @Volatile private var instance: NoteDb? = null
+
+        /** One shared connection for the screens and the background sync. */
+        fun shared(context: Context): NoteDb =
+            instance ?: synchronized(this) {
+                instance ?: NoteDb(context.applicationContext).also { instance = it }
+            }
+    }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -29,7 +41,8 @@ class NoteDb(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 2) 
                 text       TEXT NOT NULL,
                 photo_path TEXT,
                 created_at INTEGER NOT NULL,
-                synced     INTEGER NOT NULL DEFAULT 0
+                synced     INTEGER NOT NULL DEFAULT 0,
+                remote_photo_version INTEGER
             )
             """.trimIndent()
         )
@@ -40,6 +53,8 @@ class NoteDb(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 2) 
         // Version 2 fixed sending: notes that version 1 marked as sent may not have reached
         // the website, so send them all again. Sending a note twice is harmless.
         if (oldVersion < 2) db.execSQL("UPDATE notes SET synced = 0")
+        // Version 3 brings notes down from the website too, and remembers which photo it has.
+        if (oldVersion < 3) db.execSQL("ALTER TABLE notes ADD COLUMN remote_photo_version INTEGER")
     }
 
     fun list(query: String): List<Note> {
@@ -73,13 +88,26 @@ class NoteDb(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 2) 
             put("photo_path", note.photoPath)
             put("created_at", note.createdAt)
             put("synced", if (note.synced) 1 else 0)
+            put("remote_photo_version", note.remotePhotoVersion)
         }
         writableDatabase.insertWithOnConflict("notes", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun markSynced(id: String) {
-        writableDatabase.execSQL("UPDATE notes SET synced = 1 WHERE id = ?", arrayOf(id))
+    /**
+     * Marks a note as on the website, with the photo version the website gave it, unless it
+     * was edited while it was being sent; then it stays unsent and goes again next time.
+     */
+    fun markSynced(sent: Note, remotePhotoVersion: Long?) {
+        writableDatabase.execSQL(
+            "UPDATE notes SET synced = 1, remote_photo_version = ? " +
+                "WHERE id = ? AND text = ? AND IFNULL(photo_path, '') = ?",
+            arrayOf<Any?>(remotePhotoVersion, sent.id, sent.text, sent.photoPath ?: "")
+        )
     }
+
+    fun unsyncedCount(): Int =
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM notes WHERE synced = 0", null)
+            .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
 
     /** Marks every note as not sent, for example after switching to a new website. */
     fun markAllUnsynced() {
@@ -96,5 +124,6 @@ class NoteDb(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 2) 
         photoPath = getColumnIndexOrThrow("photo_path").let { if (isNull(it)) null else getString(it) },
         createdAt = getLong(getColumnIndexOrThrow("created_at")),
         synced = getInt(getColumnIndexOrThrow("synced")) == 1,
+        remotePhotoVersion = getColumnIndexOrThrow("remote_photo_version").let { if (isNull(it)) null else getLong(it) },
     )
 }

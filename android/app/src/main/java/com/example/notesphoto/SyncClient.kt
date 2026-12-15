@@ -7,39 +7,59 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
+import org.json.JSONArray
 import java.io.File
+import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * Sends notes that haven't been sent yet to the server, one at a time.
- * The server treats the note id as the key, so sending a note twice is harmless.
- * Call this off the main thread.
+ * Two-way sync with the website. Call off the main thread.
+ *
+ * Sending: notes not sent yet go up one at a time. The website keys notes by id, so sending
+ * one twice is harmless.
+ *
+ * Receiving: the app asks for notes the website got or changed since it last asked, and
+ * saves new ones and changes to ones it has. A note edited on this phone and not sent yet
+ * wins; it goes up on the next send. Deleting is not synced either way.
  */
-class SyncClient(private val db: NoteDb) {
+class SyncClient(private val db: NoteDb, private val photoDir: File) {
 
-    /** [movedTo] is set when the server sent the app to a new address, such as http to https. */
-    data class Result(val sent: Int, val failed: Int, val error: String?, val movedTo: String? = null)
+    data class Result(
+        val sent: Int,
+        val received: Int,
+        val error: String?,
+        /** True when the error is a network one worth retrying later. */
+        val offline: Boolean = false,
+        /** The address the website moved the app to, such as https in place of http. */
+        val movedTo: String? = null,
+        /** Where to start receiving next time. */
+        val since: Long,
+    )
 
-    // Redirects are handled below. OkHttp's own handling turns a POST into a GET, which
-    // reads the list instead of saving the note and still answers 200.
+    // Redirects are handled by hand for sending: OkHttp's own handling turns a POST into a
+    // GET, which reads the list instead of saving the note and still answers 200.
     private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
+    private val httpGet = http.newBuilder().followRedirects(true).followSslRedirects(true).build()
 
-    fun syncAll(serverAddress: String, accessKey: String = ""): Result {
+    fun sync(serverAddress: String, accessKey: String, since: Long, receive: Boolean = true): Result {
         var url = notesUrl(serverAddress)
-            ?: return Result(0, 0, "Set the website address first in Server settings.")
+            ?: return Result(0, 0, "Set the website address first in Server settings.", since = since)
+        val key = accessKey.trim()
         var movedTo: String? = null
-
         var sent = 0
-        var failed = 0
-        var lastError: String? = null
-        for (note in db.unsynced()) {
-            try {
+        var received = 0
+        var cursor = since
+
+        try {
+            // ---- send
+            for (note in db.unsynced()) {
                 val form = MultipartBody.Builder().setType(MultipartBody.FORM)
                     .addFormDataPart("id", note.id)
                     .addFormDataPart("text", note.text)
@@ -49,53 +69,125 @@ class SyncClient(private val db: NoteDb) {
                 }
                 val body = form.build()
 
-                var outcome: Outcome = Outcome.Failed("No answer from the server.")
+                var outcome: Outcome = Outcome.Stop("No answer from the website.")
                 for (attempt in 0..2) {
-                    val request = Request.Builder().url(url).post(body)
-                        .apply { if (accessKey.isNotBlank()) header("X-Access-Key", accessKey.trim()) }
-                        .build()
+                    val request = Request.Builder().url(url).post(body).withKey(key).build()
                     outcome = http.newCall(request).execute().use { response ->
                         val location = response.header("Location")?.let { url.resolve(it) }
+                        val text = if (response.isSuccessful) response.body?.string() else null
                         when {
                             response.isRedirect && location != null && location.host == url.host -> Outcome.Moved(location)
-                            response.isRedirect -> Outcome.Stop("The server sent the app somewhere else. Check the website address in Server settings.")
-                            response.code == 401 -> Outcome.Stop("The website didn't accept the access key. Check it in Server settings.")
-                            response.isSuccessful && savedNote(response.body?.string(), note.id) -> Outcome.Saved
-                            response.isSuccessful -> Outcome.Stop("The website's answer didn't confirm the note was saved. Check the website address in Server settings.")
-                            else -> Outcome.Failed("The website answered ${response.code}.")
+                            response.isRedirect -> Outcome.Stop("The website sent the app somewhere else. Check its address in Server settings.")
+                            response.code == 401 -> Outcome.Stop(BAD_KEY)
+                            response.isSuccessful && savedNote(text, note.id) -> Outcome.Saved(photoVersionIn(text))
+                            response.isSuccessful -> Outcome.Stop("The website's answer didn't confirm the note was saved. Check its address in Server settings.")
+                            response.code >= 500 -> Outcome.Retry("The website had a problem (${response.code}). I'll try again.")
+                            else -> Outcome.Stop("The website turned a note down (${response.code}).")
                         }
                     }
                     val moved = outcome as? Outcome.Moved ?: break
                     url = moved.to
                     movedTo = url.newBuilder().encodedPath("/").build().toString().trimEnd('/')
                 }
-
                 when (val o = outcome) {
-                    Outcome.Saved -> { db.markSynced(note.id); sent++ }
-                    is Outcome.Failed -> { failed++; lastError = o.message }
-                    is Outcome.Stop -> { failed++; lastError = o.message; break }
-                    is Outcome.Moved -> { failed++; lastError = "The website kept redirecting. Check its address in Server settings."; break }
+                    is Outcome.Saved -> { db.markSynced(note, o.photoVersion); sent++ }
+                    is Outcome.Stop -> return Result(sent, received, o.message, movedTo = movedTo, since = cursor)
+                    is Outcome.Retry -> return Result(sent, received, o.message, offline = true, movedTo = movedTo, since = cursor)
+                    is Outcome.Moved -> return Result(sent, received, "The website kept redirecting. Check its address in Server settings.", movedTo = movedTo, since = cursor)
                 }
-            } catch (e: Exception) {
-                failed++
-                lastError = "Couldn't reach the website: ${e.message ?: e.javaClass.simpleName}"
-                break // the rest would fail the same way
             }
+
+            // ---- receive
+            if (receive) {
+                while (true) {
+                    val request = Request.Builder()
+                        .url(url.newBuilder().setQueryParameter("since", cursor.toString()).build())
+                        .get().withKey(key).build()
+                    val items = httpGet.newCall(request).execute().use { response ->
+                        when {
+                            response.code == 401 -> return Result(sent, received, BAD_KEY, movedTo = movedTo, since = cursor)
+                            response.code >= 500 -> return Result(sent, received, "The website had a problem (${response.code}). I'll try again.", offline = true, movedTo = movedTo, since = cursor)
+                            !response.isSuccessful -> return Result(sent, received, "The website answered ${response.code} when asked for new notes.", movedTo = movedTo, since = cursor)
+                        }
+                        JSONArray(response.body?.string() ?: "[]")
+                    }
+                    var newest = cursor
+                    for (i in 0 until items.length()) {
+                        val o = items.getJSONObject(i)
+                        val remote = RemoteNote(
+                            id = o.getString("id"),
+                            text = o.getString("text"),
+                            createdAt = o.getLong("createdAt"),
+                            receivedAt = o.getLong("receivedAt"),
+                            photoUrl = if (o.isNull("photoUrl")) null else o.getString("photoUrl"),
+                            photoVersion = if (o.isNull("photoVersion")) null else o.getLong("photoVersion"),
+                        )
+                        if (take(remote, url, key)) received++
+                        newest = maxOf(newest, remote.receivedAt)
+                    }
+                    // The website answers "at or after", so the newest note comes back once more
+                    // next time; a full page means there may be more right now.
+                    val moved = newest > cursor
+                    cursor = newest
+                    if (items.length() < PAGE || !moved) break
+                }
+            }
+        } catch (e: IOException) {
+            return Result(sent, received, "Couldn't reach the website. I'll try again when you're online.",
+                offline = true, movedTo = movedTo, since = cursor)
         }
-        return Result(sent, failed, lastError, movedTo)
+        return Result(sent, received, null, movedTo = movedTo, since = cursor)
     }
 
+    /** Saves one note from the website. Returns true if anything on the phone changed. */
+    private fun take(remote: RemoteNote, url: HttpUrl, key: String): Boolean {
+        val local = db.get(remote.id)
+        if (local != null && !local.synced) return false // edited here; ours goes up next send
+        if (local != null && local.text == remote.text && local.remotePhotoVersion == remote.photoVersion &&
+            (remote.photoVersion == null || local.photoPath != null)
+        ) return false
+
+        var photoPath = local?.photoPath
+        if (remote.photoUrl == null || remote.photoVersion == null) {
+            photoPath = null
+        } else if (local?.remotePhotoVersion != remote.photoVersion || local?.photoPath == null) {
+            val file = File(photoDir.apply { mkdirs() }, "${UUID.randomUUID()}.jpg")
+            val request = Request.Builder().url(url.resolve(remote.photoUrl)!!).get().withKey(key).build()
+            httpGet.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("photo ${response.code}")
+                file.outputStream().use { out -> response.body!!.byteStream().copyTo(out) }
+            }
+            photoPath = file.path
+        }
+        db.save(Note(remote.id, remote.text, photoPath, remote.createdAt, synced = true, remotePhotoVersion = remote.photoVersion))
+        local?.photoPath?.takeIf { it != photoPath }?.let { File(it).delete() }
+        return true
+    }
+
+    private fun Request.Builder.withKey(key: String) = apply { if (key.isNotEmpty()) header("X-Access-Key", key) }
+
+    private data class RemoteNote(
+        val id: String, val text: String, val createdAt: Long, val receivedAt: Long,
+        val photoUrl: String?, val photoVersion: Long?,
+    )
+
     private sealed class Outcome {
-        object Saved : Outcome()
+        class Saved(val photoVersion: Long?) : Outcome()
         class Moved(val to: HttpUrl) : Outcome()
-        class Failed(val message: String) : Outcome()
+        class Retry(val message: String) : Outcome()
         class Stop(val message: String) : Outcome()
     }
 
     companion object {
-        /** The server answers a saved note with the note itself, so its id must be in the answer. */
+        private const val PAGE = 500
+        private const val BAD_KEY = "The website didn't accept the access key. Check it in Server settings."
+
+        /** The website answers a saved note with the note itself, so its id must be in the answer. */
         internal fun savedNote(body: String?, id: String): Boolean =
             body != null && body.contains("\"id\":\"$id\"")
+
+        private fun photoVersionIn(body: String?): Long? =
+            body?.let { Regex("\"photoVersion\":(\\d+)").find(it)?.groupValues?.get(1)?.toLongOrNull() }
 
         /**
          * Accepts "my-notes.azurewebsites.net", "http://192.168.1.20:3000/" and the like.

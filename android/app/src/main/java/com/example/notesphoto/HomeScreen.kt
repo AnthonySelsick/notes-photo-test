@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import android.text.format.DateUtils
 import java.io.File
 import java.text.DateFormat
 import java.util.Calendar
@@ -74,7 +75,21 @@ internal fun HomeScreen(
     LaunchedEffect(reload) { notes = withContext(Dispatchers.IO) { db.list("") } }
     val all = notes.orEmpty()
     val waiting = all.count { !it.synced }
-    val hasServer = remember(reload) { serverAddress(context).isNotBlank() }
+    val hasServer = remember(reload) { SyncPrefs.address(context).isNotBlank() }
+    val syncError = remember(reload, syncing) { if (hasServer) SyncPrefs.lastError(context) else null }
+    val status = remember(reload, syncing, waiting) {
+        val lastAt = SyncPrefs.lastAt(context)
+        when {
+            syncing -> "Syncing…"
+            !SyncPrefs.auto(context) -> if (waiting > 0) "Auto sync off, $waiting waiting" else "Auto sync off"
+            syncError != null -> "Not synced"
+            waiting > 0 -> "$waiting waiting"
+            lastAt > 0 -> "Synced " + DateUtils.getRelativeTimeSpanString(
+                lastAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
+            )
+            else -> "Not synced yet"
+        }
+    }
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
@@ -106,8 +121,23 @@ internal fun HomeScreen(
                     Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        "Add your website's address to send notes there. Tap to set it up.",
+                        "Add your website's address to sync notes there. Tap to set it up.",
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+            }
+        } else if (syncError != null && !syncing) {
+            Card(
+                onClick = onSync,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
+            ) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "$syncError Tap to try now.",
+                        color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                 }
             }
@@ -126,8 +156,8 @@ internal fun HomeScreen(
                     MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer,
                     Modifier.weight(1f), onClick = onAllNotes)
                 Tile(
-                    if (syncing) "Sending…" else "Send to website",
-                    if (waiting == 0) "All sent" else "$waiting waiting",
+                    "Sync now",
+                    status,
                     AppIcons.Upload, MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant,
                     Modifier.weight(1f), onClick = onSync,
                 )
