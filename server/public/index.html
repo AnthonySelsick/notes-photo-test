@@ -2,30 +2,85 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Notes and photos</title>
+  <meta name="description" content="Your notes and photos from the phone app, synced instantly and searchable from any browser.">
+  <meta name="theme-color" content="#4f46e5">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234f46e5'/%3E%3Cstop offset='.5' stop-color='%237c3aed'/%3E%3Cstop offset='1' stop-color='%23ec4899'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M20 24h6l3-4h6l3 4h6a3 3 0 0 1 3 3v15a3 3 0 0 1-3 3H20a3 3 0 0 1-3-3V27a3 3 0 0 1 3-3z' fill='none' stroke='white' stroke-width='3' stroke-linejoin='round'/%3E%3Ccircle cx='32' cy='34' r='6' fill='none' stroke='white' stroke-width='3'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
+  <script>
+    // Set the colour theme before the page draws, so it doesn't flash.
+    (function () {
+      var t = localStorage.getItem('theme');
+      if (t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.dataset.theme = 'dark';
+    })();
+  </script>
 </head>
 <body>
-  <header>
-    <h1>Notes and photos</h1>
-    <input id="search" type="search" placeholder="Search notes" aria-label="Search notes" autocomplete="off">
+  <a class="skip" href="#view">Skip to content</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="Open menu" aria-controls="drawer" aria-expanded="false"></button>
+      <a class="brand" href="#/" aria-label="Notes and photos, home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Notes <span>&amp;</span> Photos</span>
+      </a>
+      <nav class="nav" aria-label="Main">
+        <a href="#/" data-route="home">Home</a>
+        <a href="#/notes" data-route="notes">Notes</a>
+        <a href="#/photos" data-route="photos">Photos</a>
+        <a href="#/about" data-route="about">About</a>
+      </nav>
+      <div class="search" role="search">
+        <span class="search-icon" aria-hidden="true"></span>
+        <input id="search" type="search" placeholder="Search notes" aria-label="Search notes" autocomplete="off" spellcheck="false">
+        <kbd class="search-kbd" aria-hidden="true">/</kbd>
+      </div>
+      <div class="topbar-actions">
+        <span class="live" id="live" hidden title="New notes show up here the moment they're saved"><span class="live-dot"></span>Live</span>
+        <button class="icon-btn" id="theme-btn" type="button" aria-label="Switch between light and dark"></button>
+        <button class="btn btn-ghost btn-sm" id="account-btn" type="button">Sign in</button>
+      </div>
+    </div>
   </header>
-  <main>
-    <form id="login" hidden>
-      <p>Enter the access key to see the notes.</p>
-      <input id="key" type="password" autocomplete="current-password" aria-label="Access key" placeholder="Access key" required>
-      <button>Open</button>
-      <p id="login-error" role="alert"></p>
-    </form>
-    <p id="status" role="status"></p>
-    <ul id="notes"></ul>
-  </main>
-  <dialog id="viewer">
-    <img id="viewer-img" alt="">
-    <p id="viewer-text"></p>
-    <form method="dialog"><button>Close</button></form>
-  </dialog>
+
+  <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="drawer" id="drawer" aria-label="Menu" hidden>
+    <div class="drawer-head">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <strong>Notes &amp; Photos</strong>
+        <small>Synced from your phone</small>
+      </div>
+    </div>
+    <nav class="drawer-nav" aria-label="Menu">
+      <a href="#/" data-route="home" data-icon="home">Home</a>
+      <a href="#/notes" data-route="notes" data-icon="notes">All notes</a>
+      <a href="#/notes?type=photos" data-route="notes-photos" data-icon="image">Notes with photos</a>
+      <a href="#/photos" data-route="photos" data-icon="grid">Photo gallery</a>
+      <a href="#/about" data-route="about" data-icon="info">About and status</a>
+    </nav>
+  </aside>
+
+  <main id="view" tabindex="-1"></main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span class="brand-mark small" aria-hidden="true"></span>
+      <span>Notes &amp; Photos</span>
+      <span class="muted">Captured on your phone, synced the moment you save.</span>
+      <nav aria-label="Footer">
+        <a href="#/notes">Notes</a>
+        <a href="#/photos">Photos</a>
+        <a href="#/about">About</a>
+      </nav>
+    </div>
+  </footer>
+
+  <dialog id="viewer" aria-label="Note"></dialog>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
   <script src="app.js"></script>
 </body>
 </html>
