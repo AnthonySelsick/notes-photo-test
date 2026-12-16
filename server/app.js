@@ -24,6 +24,34 @@ function readCookie(req, name) {
   return null;
 }
 
+// Who made a change, for the audit log. The website signs in with a cookie and the
+// phone app sends the key in a header; newer apps and the website also say who they are.
+function clientOf(req, usedCookie) {
+  const said = String(req.get('x-client') || '').toLowerCase();
+  const source = said === 'website' || said === 'android' ? (said === 'android' ? 'phone' : 'website') : (usedCookie ? 'website' : 'phone');
+  const clean = (v) => String(v || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 100) || null;
+  let device = clean(req.get('x-device'));
+  if (!device && source === 'website') device = browserName(req.get('user-agent'));
+  const forwarded = String(req.get('x-forwarded-for') || '').split(',')[0].trim();
+  // Azure adds the port: 1.2.3.4:5678, or [::1]:5678 for IPv6.
+  const ip = (forwarded.replace(/^\[([^\]]+)\](:\d+)?$/, '$1').replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/, '$1')
+    || req.socket.remoteAddress || '').replace(/^::ffff:/, '').slice(0, 64) || null;
+  return { source, device, ip };
+}
+
+function browserName(ua) {
+  ua = String(ua || '');
+  const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Chrome\//.test(ua) ? 'Chrome'
+    : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : null;
+  const os = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS'
+    : /Mac OS X/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : null;
+  if (browser && os) return `${browser} on ${os}`;
+  return browser || os || null;
+}
+
+const AUDIT_ACTIONS = new Set(['created', 'updated', 'signin', 'signin_failed', 'signout']);
+const snippet = (text) => (text || '').replace(/\s+/g, ' ').trim().slice(0, 120) || null;
+
 /**
  * dataDir: where the local SQLite file goes when no SQL connection string is given.
  * sqlConnectionString: Azure SQL connection string or mssql config object; when set, Azure SQL is used.
@@ -47,6 +75,15 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
   app.disable('x-powered-by');
   const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 
+  // Writing to the audit log never stops the request it records.
+  async function audit(req, entry) {
+    try {
+      await db.addAudit({ at: Date.now(), ...clientOf(req, req.usedCookie), ...entry });
+    } catch (err) {
+      console.error('Audit log:', err.message);
+    }
+  }
+
   const toJson = (n) => ({
     id: n.id,
     text: n.text,
@@ -66,21 +103,29 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
   }));
 
   // The website trades the access key for a cookie, so photos (plain <img> tags) load too.
-  app.post('/api/login', express.json({ limit: '2kb' }), (req, res) => {
+  app.post('/api/login', express.json({ limit: '2kb' }), wrap(async (req, res) => {
     if (!accessKey) return res.json({ ok: true });
+    req.usedCookie = true;
     if (typeof req.body?.key !== 'string' || !sameSecret(req.body.key, accessKey)) {
+      await audit(req, { action: 'signin_failed', details: 'Wrong access key' });
       return res.status(401).json({ error: 'That key is not right.' });
     }
+    await audit(req, { action: 'signin' });
     const secure = req.secure || req.headers['x-forwarded-proto'] === 'https';
     res.setHeader('Set-Cookie',
       `${COOKIE}=${cookieValue}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 90}${secure ? '; Secure' : ''}`);
     res.json({ ok: true });
-  });
+  }));
 
-  app.post('/api/logout', (_req, res) => {
+  app.post('/api/logout', wrap(async (req, res) => {
+    const cookie = readCookie(req, COOKIE);
+    if (accessKey && cookie && sameSecret(cookie, cookieValue)) {
+      req.usedCookie = true;
+      await audit(req, { action: 'signout' });
+    }
     res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
     res.json({ ok: true });
-  });
+  }));
 
   // Everything under /api and /photos below this line needs the key, when one is set.
   const requireKey = (req, res, next) => {
@@ -88,7 +133,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
     const header = req.get('x-access-key');
     if (header && sameSecret(header, accessKey)) return next();
     const cookie = readCookie(req, COOKIE);
-    if (cookie && sameSecret(cookie, cookieValue)) return next();
+    if (cookie && sameSecret(cookie, cookieValue)) { req.usedCookie = true; return next(); }
     res.status(401).json({ error: 'Access key needed' });
   };
   app.use(['/api', '/photos'], requireKey);
@@ -125,12 +170,41 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
     if (typeof text !== 'string' || text.length > 10000) return res.status(400).json({ error: 'text is missing or too long' });
     if (!Number.isSafeInteger(createdAt) || createdAt <= 0) return res.status(400).json({ error: 'createdAt is missing or invalid' });
 
-    const existed = Boolean(await db.getNote(id));
-    const photo = req.file ? { contentType: req.file.mimetype, data: req.file.buffer } : null;
+    const before = await db.getNote(id);
+    let photo = req.file ? { contentType: req.file.mimetype, data: req.file.buffer } : null;
+    // The phone sends its photo again with every edit. The same picture isn't stored
+    // again, so other phones don't download it again and the log doesn't call it new.
+    if (photo && before?.photoVersion) {
+      const current = await db.getPhoto(id);
+      if (current && current.data.equals(photo.data)) photo = null;
+    }
     const saved = await db.saveNote({ id, text, createdAt, photo });
-    res.status(existed ? 200 : 201).json(toJson(saved));
+    res.status(before ? 200 : 201).json(toJson(saved));
     live.noteSaved(saved);
     push.noteSaved(saved);
+
+    // A note sent again unchanged (a retry) isn't logged.
+    if (!before) {
+      await audit(req, { action: 'created', noteId: id, summary: snippet(text), details: photo ? 'With a photo' : 'Text only' });
+    } else {
+      const changes = [];
+      if (before.text !== text) changes.push('Text changed');
+      if (photo) changes.push(before.photoVersion ? 'Photo replaced' : 'Photo added');
+      if (changes.length) await audit(req, { action: 'updated', noteId: id, summary: snippet(text), details: changes.join(', ') });
+    }
+  }));
+
+  // The audit log, newest first. ?before=<id> pages back; ?action= and ?source= filter.
+  app.get('/api/audit', wrap(async (req, res) => {
+    const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
+    const before = req.query.before === undefined ? null : Number(req.query.before);
+    if (before !== null && (!Number.isSafeInteger(before) || before < 1)) return res.status(400).json({ error: 'before is invalid' });
+    // action can list several: ?action=signin,signin_failed,signout
+    const action = typeof req.query.action === 'string' && req.query.action ? [...new Set(req.query.action.split(','))] : null;
+    if (action && !action.every((a) => AUDIT_ACTIONS.has(a))) return res.status(400).json({ error: 'action is invalid' });
+    const source = typeof req.query.source === 'string' && req.query.source ? req.query.source : null;
+    if (source && source !== 'phone' && source !== 'website') return res.status(400).json({ error: 'source is invalid' });
+    res.json(await db.listAudit({ limit, before, action, source }));
   }));
 
   app.get('/photos/:id', wrap(async (req, res) => {

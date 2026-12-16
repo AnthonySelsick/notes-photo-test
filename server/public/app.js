@@ -1,5 +1,5 @@
 // Notes & Photos website. Plain JavaScript, no build step.
-// Pages: #/ (home), #/notes, #/photos, #/about, #/signin. Note text is only ever put
+// Pages: #/ (home), #/notes, #/photos, #/new, #/maintenance (audit log), #/about, #/signin. Note text is only ever put
 // on the page as text, never as HTML.
 'use strict';
 
@@ -43,6 +43,14 @@ const ICONS = {
   list: 'M4 6h16M4 12h16M4 18h16',
   sparkle: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z',
   logout: 'M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 17l5-5-5-5M15 12H3',
+  plus: 'M12 5v14M5 12h14',
+  history: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2',
+  upload: 'M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3',
+  download: 'M12 4v12M7 11l5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3',
+  refresh: 'M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4',
+  globe: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9s1-6.5 3.5-9z',
+  check: 'M5 12.5l4.5 4.5L19 7',
+  trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
 };
 function icon(name, size) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -149,7 +157,7 @@ async function loadNotes() {
     state.authed = false;
     stopLive();
     updateChrome();
-    if (needsAuth(route().name)) go('#/signin');
+    if (needsAuth(route().name)) { state.returnTo = location.hash; go('#/signin'); }
     else render();
     return;
   }
@@ -206,8 +214,10 @@ function startLive() {
     try { id = JSON.parse(e.data).id; } catch { /* still reload */ }
     const known = state.notes.some((n) => n.id === id);
     if (id) state.fresh.add(id);
+    if (route().name === 'maintenance') auditReloadSoon();
     if (document.hidden || $('#viewer').open) { missed = true; return; }
     refreshSoon();
+    if (id && ownSaves.has(id)) return;
     if (id) toast(known ? 'A note was just updated.' : 'A new note just arrived.', { label: 'View', run: () => openNoteById(id) });
   });
 }
@@ -228,14 +238,14 @@ function route() {
   const name = (path || '/').replace(/^\//, '') || 'home';
   return { name, params: new URLSearchParams(qs || '') };
 }
-const needsAuth = (name) => name === 'notes' || name === 'photos';
+const needsAuth = (name) => ['notes', 'photos', 'new', 'maintenance'].includes(name);
 function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
 
 window.addEventListener('hashchange', () => {
   closeDrawer();
   const r = route();
   if (r.name === 'notes') state.type = r.params.get('type') || 'all';
-  render();
+  render({ force: true });
   $('#view').focus({ preventScroll: true });
   window.scrollTo({ top: 0 });
 });
@@ -252,6 +262,7 @@ function updateChrome() {
     if (active) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   $('#live').hidden = !state.live;
+  $('#new-btn').hidden = state.authed === false || r.name === 'new';
   const btn = $('#account-btn');
   if (state.authed && state.health?.accessKeyRequired) {
     btn.replaceChildren(icon('logout', 16), 'Sign out');
@@ -266,21 +277,29 @@ function updateChrome() {
   $('#theme-btn').replaceChildren(icon(dark ? 'sun' : 'moon'));
 }
 
-function render() {
+// The New note and audit log pages keep their own content up to date, so they
+// aren't redrawn (and a half-written note isn't lost) when notes reload.
+const SELF_DRAWN = new Set(['new', 'maintenance']);
+let drawn = null;
+
+function render({ force = false } = {}) {
   updateChrome();
   const r = route();
   const view = $('#view');
   if (needsAuth(r.name) && state.authed === false) {
+    drawn = 'signin';
     state.returnTo = location.hash || '#/notes';
     view.replaceChildren(signinPage());
     document.title = 'Sign in · Notes and photos';
     setTimeout(() => $('#key')?.focus(), 50);
     return;
   }
-  const pages = { home: homePage, notes: notesPage, photos: photosPage, about: aboutPage, signin: signinPage };
+  if (!force && SELF_DRAWN.has(r.name) && drawn === r.name) return;
+  drawn = r.name;
+  const pages = { home: homePage, notes: notesPage, photos: photosPage, new: newNotePage, maintenance: auditPage, about: aboutPage, signin: signinPage };
   const page = pages[r.name] || homePage;
   view.replaceChildren(page());
-  document.title = ({ notes: 'Notes', photos: 'Photos', about: 'About', signin: 'Sign in' }[r.name] || 'Home') + ' · Notes and photos';
+  document.title = ({ notes: 'Notes', photos: 'Photos', new: 'New note', maintenance: 'Audit log', about: 'About', signin: 'Sign in' }[r.name] || 'Home') + ' · Notes and photos';
   if (r.name === 'signin') setTimeout(() => $('#key')?.focus(), 50);
 }
 
@@ -302,7 +321,9 @@ function homePage() {
           state.authed
             ? h('a', { class: 'btn btn-light', href: '#/notes' }, 'Open my notes', icon('arrow', 18))
             : h('a', { class: 'btn btn-light', href: '#/signin' }, icon('lock', 18), 'Sign in'),
-          h('a', { class: 'btn btn-glass', href: '#/photos' }, icon('grid', 18), 'Photo gallery'))),
+          state.authed
+            ? h('a', { class: 'btn btn-glass', href: '#/new' }, icon('plus', 18), 'New note')
+            : h('a', { class: 'btn btn-glass', href: '#/photos' }, icon('grid', 18), 'Photo gallery'))),
       phoneMock()));
 
   const stats = showStats && h('div', { class: 'container' },
@@ -419,7 +440,8 @@ function notesPage() {
     if (state.loadError && !retryTimer) retryTimer = setTimeout(() => { retryTimer = null; loadNotes(); }, 15000);
   } else if (list.length === 0) {
     content = state.notes.length === 0 && !state.query
-      ? emptyState('phone', 'No notes yet', 'Add a note in the phone app. It shows up here the moment it\'s saved.')
+      ? emptyState('phone', 'No notes yet', 'Add one here or in the phone app. It shows up everywhere the moment it\'s saved.',
+        h('a', { class: 'btn btn-primary btn-sm', href: '#/new' }, icon('plus', 16), 'New note'))
       : emptyState('search', 'Nothing matches', 'Try other words, or clear the filters on the left.');
   } else {
     content = h('div', {}, groupBy(list).map(([label, items]) => [
@@ -433,7 +455,8 @@ function notesPage() {
   return h('div', { class: 'page container' },
     h('div', { class: 'page-head' },
       h('div', {}, h('span', { class: 'eyebrow', text: 'Library' }), h('h1', { text: state.type === 'photos' ? 'Notes with photos' : 'All notes' }),
-        h('p', { text: 'Everything your phone has synced, newest first. Press / to search.' }))),
+        h('p', { text: 'Everything from your phone and this website, newest first. Press / to search.' })),
+      h('a', { class: 'btn btn-primary btn-sm', href: '#/new' }, icon('plus', 16), 'New note')),
     h('div', { class: 'notes-layout' }, sidebar, h('div', {}, toolbar, content)));
 }
 
@@ -472,8 +495,9 @@ function noteRow(n, list) {
     icon('right', 18));
 }
 
-function emptyState(ic, head, body) {
-  return h('div', { class: 'empty' }, h('div', { class: 'e-icon' }, icon(ic, 28)), h('h3', { text: head }), h('p', { text: body }));
+function emptyState(ic, head, body, action) {
+  return h('div', { class: 'empty' }, h('div', { class: 'e-icon' }, icon(ic, 28)), h('h3', { text: head }), h('p', { text: body }),
+    action && h('div', { class: 'empty-action' }, action));
 }
 
 function setFilter(change) {
@@ -492,7 +516,8 @@ function photosPage() {
   else if (list.length === 0) {
     content = state.query
       ? emptyState('search', 'No photos match', 'Try other words, or clear the search.')
-      : emptyState('camera', 'No photos yet', 'Take a photo note in the phone app and it appears here.');
+      : emptyState('camera', 'No photos yet', 'Add a note with a photo, here or in the phone app, and it appears here.',
+        h('a', { class: 'btn btn-primary btn-sm', href: '#/new' }, icon('upload', 16), 'Upload a photo'));
   } else {
     content = h('div', { class: 'gallery' }, list.map((n) =>
       h('button', { type: 'button', onclick: () => openNote(n, list), 'aria-label': 'Open photo: ' + title(n).slice(0, 80) },
@@ -504,6 +529,352 @@ function photosPage() {
       h('div', {}, h('span', { class: 'eyebrow', text: 'Gallery' }), h('h1', { text: 'Photos' }),
         h('p', { text: `${list.length} ${list.length === 1 ? 'photo' : 'photos'}${state.query ? ` matching "${state.query}"` : ''}` }))),
     content);
+}
+
+// ---------------------------------------------------------------- new note
+const PHOTO_MAX_SIDE = 1600;   // the same size limit as the phone app
+const PHOTO_MAX_BYTES = 15 * 1024 * 1024;
+const SENDABLE = ['image/jpeg', 'image/png', 'image/webp'];
+const ownSaves = new Set();    // notes saved here, so their live echo doesn't pop up as "new"
+const draft = { text: '', photo: null, preview: null, name: '' };
+
+function newId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  return [...b].map((x) => x.toString(16).padStart(2, '0')).join('').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5');
+}
+
+async function decodeImage(file) {
+  if (window.createImageBitmap) {
+    try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { /* try the slower way */ }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return img;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// Shrinks a big picture before upload, like the phone app does, so it sends fast
+// on a phone connection. Small JPEG, PNG or WebP files go as they are.
+async function preparePhoto(file) {
+  if (!file.type.startsWith('image/') && !/\.(heic|heif)$/i.test(file.name)) throw new Error('That file isn\'t a picture.');
+  let image;
+  try { image = await decodeImage(file); } catch { image = null; }
+  if (!image) {
+    if (SENDABLE.includes(file.type) && file.size <= PHOTO_MAX_BYTES) return file;
+    throw new Error('This browser can\'t read that picture. Try a JPEG or PNG.');
+  }
+  const w = image.width;
+  const ht = image.height;
+  const scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(w, ht));
+  if (scale === 1 && SENDABLE.includes(file.type) && file.size <= 2 * 1024 * 1024) return file;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(w * scale);
+  canvas.height = Math.round(ht * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';              // a see-through PNG gets a white background, not black
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  if (image.close) image.close();
+  const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.85));
+  if (!blob) throw new Error('This browser can\'t read that picture. Try a JPEG or PNG.');
+  return blob;
+}
+
+function newNotePage() {
+  const error = h('p', { class: 'error', role: 'alert' });
+  const text = h('textarea', {
+    id: 'note-text', rows: '7', placeholder: 'What do you want to remember?', 'aria-label': 'Note text',
+    oninput: () => { draft.text = text.value; error.textContent = ''; },
+  });
+  text.value = draft.text;
+
+  const input = h('input', { type: 'file', accept: 'image/*', id: 'photo-input', class: 'visually-hidden', onchange: () => input.files[0] && setPhoto(input.files[0]) });
+  const drop = h('div', { class: 'dropzone' });
+  const save = h('button', { class: 'btn btn-primary', type: 'submit' }, icon('check', 18), 'Save note');
+
+  function drawPhoto() {
+    if (draft.preview) {
+      drop.className = 'dropzone has-photo';
+      drop.replaceChildren(
+        h('img', { src: draft.preview, alt: 'The photo you picked' }),
+        h('div', { class: 'photo-bar' },
+          h('span', { class: 'photo-name', text: draft.name || 'Photo' }),
+          h('label', { class: 'btn btn-ghost btn-sm', for: 'photo-input' }, icon('image', 16), 'Change'),
+          h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { clearPhoto(); drawPhoto(); } }, icon('trash', 16), 'Remove')));
+    } else {
+      drop.className = 'dropzone';
+      drop.replaceChildren(h('label', { class: 'drop-target', for: 'photo-input' },
+        h('span', { class: 'drop-icon' }, icon('upload', 26)),
+        h('strong', { text: 'Add a photo' }),
+        h('span', { class: 'muted only-wide', text: 'Drag a picture here, paste one, or click to choose' }),
+        h('span', { class: 'muted only-narrow', text: 'Tap to take a photo or pick one' })));
+    }
+  }
+  async function setPhoto(file) {
+    error.textContent = '';
+    drop.classList.add('busy');
+    try {
+      const photo = await preparePhoto(file);
+      clearPhoto();
+      draft.photo = photo;
+      draft.name = file.name || 'Pasted picture';
+      draft.preview = URL.createObjectURL(photo);
+    } catch (e) {
+      error.textContent = e.message;
+    }
+    input.value = '';
+    drawPhoto();
+  }
+  for (const type of ['dragenter', 'dragover']) drop.addEventListener(type, (e) => { e.preventDefault(); drop.classList.add('over'); });
+  for (const type of ['dragleave', 'drop']) drop.addEventListener(type, () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const file = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith('image/'));
+    if (file) setPhoto(file); else error.textContent = 'Drop a picture file here.';
+  });
+  drawPhoto();
+
+  const form = h('form', {
+    class: 'panel compose',
+    onpaste: (e) => {
+      const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
+      if (file) { e.preventDefault(); setPhoto(file); }
+    },
+    onsubmit: async (e) => {
+      e.preventDefault();
+      error.textContent = '';
+      if (!draft.text.trim() && !draft.photo) { error.textContent = 'Write something or add a photo first.'; text.focus(); return; }
+      const id = newId();
+      const fd = new FormData();
+      fd.append('id', id);
+      fd.append('text', draft.text.trim());
+      fd.append('createdAt', String(Date.now()));
+      if (draft.photo) fd.append('photo', draft.photo, draft.photo.type === 'image/png' ? 'photo.png' : draft.photo.type === 'image/webp' ? 'photo.webp' : 'photo.jpg');
+      save.disabled = true;
+      save.replaceChildren(h('span', { class: 'spinner' }), 'Saving…');
+      ownSaves.add(id);
+      const res = await fetch('/api/notes', { method: 'POST', headers: { 'X-Client': 'website' }, body: fd }).catch(() => null);
+      save.disabled = false;
+      save.replaceChildren(icon('check', 18), 'Save note');
+      if (res && res.ok) {
+        const note = await res.json();
+        state.notes = [note, ...state.notes.filter((n) => n.id !== note.id)];
+        state.fresh.add(note.id);
+        clearPhoto();
+        draft.text = '';
+        toast('Note saved. It\'s on its way to your phone.', { label: 'View', run: () => openNoteById(note.id) });
+        go('#/notes');
+        loadNotes();
+        return;
+      }
+      ownSaves.delete(id);
+      if (res && res.status === 401) {
+        // Signed out somewhere else. The note stays here until they sign back in.
+        state.authed = false;
+        stopLive();
+        state.returnTo = '#/new';
+        toast('Please sign in again. Your note is kept.');
+        render();
+        return;
+      }
+      let message = 'Could not reach the server. Your note is still here, so try again.';
+      if (res) {
+        const body = await res.json().catch(() => ({}));
+        message = res.status === 413 ? 'That photo is too big. The limit is 15 MB.' : (body.error ? `The server said: ${body.error}` : `The server answered with error ${res.status}.`);
+      }
+      error.textContent = message;
+    },
+  },
+  h('label', { class: 'field-label', for: 'note-text', text: 'Note' }),
+  text,
+  h('span', { class: 'field-label', text: 'Photo (optional)' }),
+  input,
+  drop,
+  error,
+  h('div', { class: 'compose-actions' },
+    h('a', { class: 'btn btn-ghost', href: '#/notes' }, 'Cancel'),
+    save));
+
+  if (matchMedia('(min-width: 901px)').matches) setTimeout(() => text.focus(), 50);
+  return h('div', { class: 'page container narrow' },
+    h('div', { class: 'page-head' },
+      h('div', {}, h('span', { class: 'eyebrow', text: 'Add' }), h('h1', { text: 'New note' }),
+        h('p', { text: 'Write a note and add a photo if you like. It shows up on your phone within moments.' }))),
+    form);
+}
+
+function clearPhoto() {
+  if (draft.preview) URL.revokeObjectURL(draft.preview);
+  draft.photo = null;
+  draft.preview = null;
+  draft.name = '';
+}
+
+// ---------------------------------------------------------------- maintenance: audit log
+const AUDIT_PAGE = 50;
+const ACTION_LABELS = {
+  created: ['Added', 'a-created'],
+  updated: ['Changed', 'a-updated'],
+  signin: ['Signed in', 'a-signin'],
+  signin_failed: ['Sign-in failed', 'a-failed'],
+  signout: ['Signed out', 'a-signin'],
+};
+const AUDIT_FILTERS = {
+  all: null,
+  created: 'created',
+  updated: 'updated',
+  signins: 'signin,signin_failed,signout',
+};
+const audit = { rows: [], loading: false, done: false, error: false, what: 'all', from: 'all', box: null };
+
+function auditUrl(before, limit = AUDIT_PAGE) {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (before) qs.set('before', String(before));
+  if (AUDIT_FILTERS[audit.what]) qs.set('action', AUDIT_FILTERS[audit.what]);
+  if (audit.from !== 'all') qs.set('source', audit.from);
+  return '/api/audit?' + qs;
+}
+
+async function loadAudit({ more = false } = {}) {
+  audit.loading = true;
+  audit.error = false;
+  drawAudit();
+  const before = more ? audit.rows[audit.rows.length - 1]?.id : null;
+  const res = await fetch(auditUrl(before)).catch(() => null);
+  audit.loading = false;
+  if (res && res.status === 401) {
+    state.authed = false;
+    stopLive();
+    render();
+    return;
+  }
+  if (!res || !res.ok) { audit.error = true; drawAudit(); return; }
+  const rows = await res.json();
+  audit.rows = more ? audit.rows.concat(rows) : rows;
+  audit.done = rows.length < AUDIT_PAGE;
+  drawAudit();
+}
+let auditTimer;
+function auditReloadSoon() { clearTimeout(auditTimer); auditTimer = setTimeout(() => loadAudit(), 800); }
+
+function auditPage() {
+  audit.box = h('div', { class: 'audit-box' });
+  const seg = (options, current, onpick, label) => h('div', { class: 'segmented', role: 'group', 'aria-label': label },
+    options.map(([value, text]) => h('button', {
+      type: 'button', class: current === value ? 'active' : '', 'aria-pressed': String(current === value), onclick: () => onpick(value),
+    }, text)));
+  const toolbar = () => h('div', { class: 'toolbar audit-toolbar' },
+    seg([['all', 'Everything'], ['created', 'Added'], ['updated', 'Changed'], ['signins', 'Sign-ins']], audit.what,
+      (v) => { audit.what = v; redraw(); }, 'What happened'),
+    seg([['all', 'Anywhere'], ['phone', 'Phone'], ['website', 'Website']], audit.from,
+      (v) => { audit.from = v; redraw(); }, 'Where from'),
+    h('span', { class: 'spacer' }),
+    h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => loadAudit() }, icon('refresh', 16), h('span', { class: 'only-wide', text: 'Refresh' })),
+    h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: exportAudit }, icon('download', 16), 'Export CSV'));
+  const bar = h('div', {}, toolbar());
+  function redraw() { bar.replaceChildren(toolbar()); loadAudit(); }
+
+  const page = h('div', { class: 'page container' },
+    h('div', { class: 'page-head' },
+      h('div', {}, h('span', { class: 'eyebrow', text: 'Maintenance' }), h('h1', { text: 'Audit log' }),
+        h('p', { text: 'Every note added or changed, from the phone or this website, and every sign-in here. Newest first.' }))),
+    bar,
+    audit.box);
+  loadAudit();
+  return page;
+}
+
+function drawAudit() {
+  const box = audit.box;
+  if (!box) return;
+  const { rows } = audit;
+  if (!rows.length) {
+    if (audit.error) {
+      box.replaceChildren(emptyState('info', 'Couldn\'t load the audit log', 'If the database was asleep it can take a minute to wake up.',
+        h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => loadAudit() }, icon('refresh', 16), 'Try again')));
+    } else if (audit.loading) {
+      box.replaceChildren(h('div', { class: 'table-wrap' }, [1, 2, 3, 4, 5].map(() => h('div', { class: 'skeleton skeleton-row' }))));
+    } else {
+      const filtered = audit.what !== 'all' || audit.from !== 'all';
+      box.replaceChildren(filtered
+        ? emptyState('search', 'Nothing matches', 'Try another filter.')
+        : emptyState('history', 'Nothing logged yet', 'Changes show up here as soon as a note is added or changed.'));
+    }
+    return;
+  }
+  const table = h('table', { class: 'audit-table' },
+    h('thead', {}, h('tr', {}, ['When', 'What', 'Note', 'From', 'Details'].map((t) => h('th', { scope: 'col', text: t })))),
+    h('tbody', {}, rows.map(auditRow)));
+  box.replaceChildren(
+    h('div', { class: 'table-wrap' }, table),
+    h('div', { class: 'audit-foot' },
+      h('span', { class: 'muted', text: `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'} shown. Changes from before the log was added aren't in it.` }),
+      !audit.done && h('button', { class: 'btn btn-ghost btn-sm', type: 'button', disabled: audit.loading, onclick: () => loadAudit({ more: true }) },
+        audit.loading ? 'Loading…' : 'Load more')),
+    audit.error && h('p', { class: 'error', role: 'alert', text: 'Couldn\'t load more just now. Try again in a moment.' }));
+}
+
+function auditRow(r) {
+  const [label, cls] = ACTION_LABELS[r.action] || [r.action, ''];
+  const when = new Date(r.at);
+  const note = r.noteId
+    ? h('button', { class: 'link-btn', type: 'button', onclick: () => openAuditNote(r.noteId), title: 'Open this note' }, r.summary || 'Photo note')
+    : h('span', { class: 'muted', text: '–' });
+  return h('tr', {},
+    h('td', { class: 'c-when' }, h('time', { datetime: when.toISOString(), title: fmtDateTime.format(when), text: ago(r.at) }),
+      h('small', { class: 'muted', text: fmtDateTime.format(when) })),
+    h('td', { class: 'c-what' }, h('span', { class: 'abadge ' + cls, text: label })),
+    h('td', { class: 'c-note' }, note),
+    h('td', { class: 'c-from' },
+      h('span', { class: 'from' }, icon(r.source === 'website' ? 'globe' : 'phone', 16), r.source === 'website' ? 'Website' : 'Phone'),
+      r.device && h('small', { class: 'muted', text: r.device })),
+    h('td', { class: 'c-details' },
+      r.details && h('span', { text: r.details }),
+      r.ip && h('small', { class: 'muted', text: 'IP ' + r.ip })));
+}
+
+async function openAuditNote(id) {
+  const known = state.notes.find((n) => n.id === id);
+  if (known) { openNote(known, [known]); return; }
+  const res = await fetch('/api/notes/' + encodeURIComponent(id)).catch(() => null);
+  if (res && res.ok) { const n = await res.json(); openNote(n, [n]); } else toast('Couldn\'t open that note.');
+}
+
+async function exportAudit() {
+  // Fetches the whole log for the current filter, not just the rows on screen.
+  const all = [];
+  let before = null;
+  for (let i = 0; i < 40; i++) {
+    const res = await fetch(auditUrl(before, 500)).catch(() => null);
+    if (!res || !res.ok) { toast('Couldn\'t export the log just now.'); return; }
+    const rows = await res.json();
+    all.push(...rows);
+    if (rows.length < 500) break;
+    before = rows[rows.length - 1].id;
+  }
+  const cell = (v) => {
+    let t = v == null ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;   // stop spreadsheets reading it as a formula
+    return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  const lines = [['When', 'What', 'Note', 'Note ID', 'From', 'Device', 'IP address', 'Details'].join(',')];
+  for (const r of all) {
+    lines.push([fmtDateTime.format(new Date(r.at)), (ACTION_LABELS[r.action] || [r.action])[0], r.summary, r.noteId,
+      r.source === 'website' ? 'Website' : 'Phone', r.device, r.ip, r.details].map(cell).join(','));
+  }
+  const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = h('a', { href: URL.createObjectURL(blob), download: `audit-log-${new Date().toISOString().slice(0, 10)}.csv` });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(`Exported ${all.length} ${all.length === 1 ? 'entry' : 'entries'}.`);
 }
 
 // ---------------------------------------------------------------- about
@@ -630,6 +1001,7 @@ const backdrop = $('#drawer-backdrop');
 function openDrawer() { drawer.hidden = false; backdrop.hidden = false; $('#menu-btn').setAttribute('aria-expanded', 'true'); drawer.querySelector('a')?.focus(); }
 function closeDrawer() { drawer.hidden = true; backdrop.hidden = true; $('#menu-btn').setAttribute('aria-expanded', 'false'); }
 $('#menu-btn').append(icon('menu'));
+$('#new-btn').prepend(icon('plus', 18));
 $('#menu-btn').addEventListener('click', () => (drawer.hidden ? openDrawer() : closeDrawer()));
 backdrop.addEventListener('click', closeDrawer);
 for (const a of drawer.querySelectorAll('a[data-icon]')) a.prepend(icon(a.dataset.icon));

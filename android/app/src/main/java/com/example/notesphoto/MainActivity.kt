@@ -153,6 +153,7 @@ internal val BrandGradient = Brush.linearGradient(listOf(Indigo, Color(0xFF7C3AE
 private enum class Page(val title: String, val icon: ImageVector) {
     Home("Home", Icons.Default.Home),
     Notes("All notes", Icons.AutoMirrored.Filled.List),
+    Audit("Audit log", AppIcons.History),
     Settings("Server settings", Icons.Default.Settings),
     About("About", Icons.Default.Info),
 }
@@ -264,7 +265,13 @@ private fun AppShell(db: NoteDb, onOpen: (String) -> Unit, onNew: (camera: Boole
                     modifier = itemPadding,
                 )
                 HorizontalDivider(Modifier.padding(horizontal = 28.dp, vertical = 12.dp))
-                for (p in listOf(Page.Settings, Page.About)) {
+                Text(
+                    "Maintenance",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp),
+                )
+                for (p in listOf(Page.Audit, Page.Settings, Page.About)) {
                     NavigationDrawerItem(
                         label = { Text(p.title) },
                         icon = { Icon(p.icon, contentDescription = null) },
@@ -320,6 +327,7 @@ private fun AppShell(db: NoteDb, onOpen: (String) -> Unit, onNew: (camera: Boole
                     onSettings = { pageName = Page.Settings.name },
                 )
                 Page.Notes -> NotesScreen(db, reload, inner, onOpen = onOpen)
+                Page.Audit -> AuditScreen(db, reload, inner, onOpen = onOpen)
                 Page.Settings -> SettingsScreen(db, inner, onSaved = {
                     pageName = Page.Home.name
                     scope.launch { snackbar.showSnackbar("Settings saved.") }

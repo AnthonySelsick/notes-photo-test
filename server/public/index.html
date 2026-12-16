@@ -30,6 +30,7 @@
         <a href="#/" data-route="home">Home</a>
         <a href="#/notes" data-route="notes">Notes</a>
         <a href="#/photos" data-route="photos">Photos</a>
+        <a href="#/maintenance" data-route="maintenance">Maintenance</a>
         <a href="#/about" data-route="about">About</a>
       </nav>
       <div class="search" role="search">
@@ -38,6 +39,7 @@
         <kbd class="search-kbd" aria-hidden="true">/</kbd>
       </div>
       <div class="topbar-actions">
+        <a class="btn btn-primary btn-sm new-btn" id="new-btn" href="#/new" aria-label="New note"><span class="new-btn-label">New note</span></a>
         <span class="live" id="live" hidden title="New notes show up here the moment they're saved"><span class="live-dot"></span>Live</span>
         <button class="icon-btn" id="theme-btn" type="button" aria-label="Switch between light and dark"></button>
         <button class="btn btn-ghost btn-sm" id="account-btn" type="button">Sign in</button>
@@ -56,9 +58,12 @@
     </div>
     <nav class="drawer-nav" aria-label="Menu">
       <a href="#/" data-route="home" data-icon="home">Home</a>
+      <a href="#/new" data-route="new" data-icon="plus">New note</a>
       <a href="#/notes" data-route="notes" data-icon="notes">All notes</a>
       <a href="#/notes?type=photos" data-route="notes-photos" data-icon="image">Notes with photos</a>
       <a href="#/photos" data-route="photos" data-icon="grid">Photo gallery</a>
+      <span class="drawer-heading">Maintenance</span>
+      <a href="#/maintenance" data-route="maintenance" data-icon="history">Audit log</a>
       <a href="#/about" data-route="about" data-icon="info">About and status</a>
     </nav>
   </aside>
@@ -73,6 +78,7 @@
       <nav aria-label="Footer">
         <a href="#/notes">Notes</a>
         <a href="#/photos">Photos</a>
+        <a href="#/maintenance">Audit log</a>
         <a href="#/about">About</a>
       </nav>
     </div>

@@ -249,3 +249,65 @@ describe('live updates and push', () => {
     assert.equal((await res.json()).push, true);
   });
 });
+
+describe('audit log', () => {
+  const KEY = 'audit-test-key';
+  let s;
+  before(async () => { s = await start({ accessKey: KEY }); });
+  after(async () => { await s.stop(); });
+
+  const phone = { 'X-Access-Key': KEY, 'X-Device': 'Samsung SM-A546E' };
+  const audit = async (qs = '') => (await fetch(`${s.base}/api/audit${qs}`, { headers: { 'X-Access-Key': KEY } })).json();
+
+  test('records sign-ins, new notes, real changes and who made them, newest first', async () => {
+    let res = await fetch(`${s.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0) Chrome/131.0 Safari/537.36' }, body: JSON.stringify({ key: 'nope' }) });
+    assert.equal(res.status, 401);
+    res = await fetch(`${s.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0) Chrome/131.0 Safari/537.36' }, body: JSON.stringify({ key: KEY }) });
+    const cookie = res.headers.get('set-cookie').split(';')[0];
+
+    const id = 'audit-note-0001';
+    await fetch(`${s.base}/api/notes`, { method: 'POST', headers: phone, body: form({ id, text: 'Gate code   is 4411', createdAt: 1 }) });
+    // Sent again unchanged: a retry, so nothing new is logged.
+    await fetch(`${s.base}/api/notes`, { method: 'POST', headers: phone, body: form({ id, text: 'Gate code   is 4411', createdAt: 1 }) });
+    // Changed on the website, with a photo.
+    res = await fetch(`${s.base}/api/notes`, { method: 'POST', headers: { Cookie: cookie, 'X-Client': 'website', 'X-Forwarded-For': '41.13.2.9:50312' }, body: form({ id, text: 'Gate code is 4412', createdAt: 1 }, JPEG) });
+    assert.equal(res.status, 200);
+
+    const rows = await audit();
+    assert.deepEqual(rows.map((r) => r.action), ['updated', 'created', 'signin', 'signin_failed']);
+    const [updated, created, signin, failed] = rows;
+    assert.equal(updated.source, 'website');
+    assert.equal(updated.ip, '41.13.2.9');
+    assert.equal(updated.details, 'Text changed, Photo added');
+    assert.equal(updated.summary, 'Gate code is 4412');
+    assert.equal(created.source, 'phone');
+    assert.equal(created.device, 'Samsung SM-A546E');
+    assert.equal(created.noteId, id);
+    assert.equal(created.summary, 'Gate code is 4411');
+    assert.equal(created.details, 'Text only');
+    assert.equal(signin.source, 'website');
+    assert.equal(signin.device, 'Chrome on Windows');
+    assert.equal(failed.details, 'Wrong access key');
+    assert.ok(rows[0].id > rows[1].id && rows[0].at >= rows[1].at);
+
+    // The phone edits the text and sends the same photo again: only the text change is logged,
+    // and the photo keeps its version so other phones don't fetch it again.
+    const photoVersion = (await (await fetch(`${s.base}/api/notes/${id}`, { headers: phone })).json()).photoVersion;
+    res = await fetch(`${s.base}/api/notes`, { method: 'POST', headers: phone, body: form({ id, text: 'Gate code is 4413', createdAt: 1 }, JPEG) });
+    assert.equal((await res.json()).photoVersion, photoVersion);
+    const [latest] = await audit();
+    assert.equal(latest.details, 'Text changed');
+    assert.equal(latest.source, 'phone');
+  });
+
+  test('pages back, filters, and needs the key', async () => {
+    const all = await audit();
+    const page = await audit(`?limit=2&before=${all[1].id}`);
+    assert.deepEqual(page.map((r) => r.id), all.slice(2, 4).map((r) => r.id));
+    assert.deepEqual((await audit('?source=phone')).map((r) => r.action), ['updated', 'created']);
+    assert.deepEqual((await audit('?action=signin')).length, 1);
+    assert.deepEqual((await audit('?action=signin,signin_failed')).map((r) => r.action), ['signin', 'signin_failed']);
+    assert.equal((await fetch(`${s.base}/api/audit?action=drop`, { headers: { 'X-Access-Key': KEY } })).status, 400);
+    assert.equal((await fetch(`${s.base}/api/audit`)).status, 401);
+  });
+});

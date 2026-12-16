@@ -74,8 +74,25 @@ If Android Studio offers to update the Gradle plugin or library versions, that's
 1. In the app, open the menu (top left), tap **Server settings**, and enter the website address (your Azure site's https address, or the one your computer prints) and the access key, if the server has one.
 2. Tap **New note** or **Photo note** on the home page, type something, add a photo, then **Save**.
 3. Open **All notes** and use the search box to filter the list. Notes not sent yet say "not sent yet".
-4. The note goes to the website by itself a moment after you save it. Refresh the website (it also refreshes itself every 10 seconds) and search there too.
+4. The note goes to the website by itself a moment after you save it, and shows up there at once. Notes added on the website come to the phone the same way.
 5. Put the same address and key in the app on a second phone: it picks up the first phone's notes and photos.
+
+## Add notes on the website
+
+- **New note** (top of every page, and in the menu) opens a form for the text and an optional photo.
+- Add a photo by dragging it onto the box, pasting it, or clicking (on a phone, tapping lets you take one with the camera or pick one).
+- Big pictures are shrunk to 1600 px in the browser before they're sent, the same size the app uses.
+- The note reaches the phones at once through live updates and push, and otherwise on their next sync.
+
+## Audit log
+
+- The website keeps an `audit` table (created by itself on start, like the others) with one row for every note added or changed, from a phone or the website, and every sign-in, failed sign-in and sign-out on the website.
+- Each row says when, what, which note (with the start of its text), where from (phone or website), which device (the phone's make and model, or the browser), the IP address, and what changed (text, photo added or replaced).
+- A note sent again with nothing changed (a retry) isn't logged. A phone resending the same photo with an edit counts as a text change only, and the photo isn't stored again.
+- On the website: **Maintenance > Audit log**, with filters, **Load more** and **Export CSV**. On a phone screen the table turns into cards.
+- In the app (0.6 and later): menu > **Maintenance > Audit log**.
+- API: `GET /api/audit?limit=&before=&action=&source=`, newest first. `before` is a row id for paging; `action` can list several, like `signin,signin_failed`.
+- The log starts from this update, so earlier changes aren't in it.
 
 ## Auto sync
 
@@ -106,7 +123,7 @@ cd server
 npm test
 ```
 
-Covers saving with and without a photo, replacing a photo, updating a note sent twice, newest-first order, search (with `%`, `_` and `[` as plain characters), bad input, the access key and the website page. Set `TEST_SQL_CONNECTION_STRING` to run the same tests against SQL Server; the GitHub build does this on every push.
+Covers saving with and without a photo, the audit log, replacing a photo, updating a note sent twice, newest-first order, search (with `%`, `_` and `[` as plain characters), bad input, the access key and the website page. Set `TEST_SQL_CONNECTION_STRING` to run the same tests against SQL Server; the GitHub build does this on every push.
 
 ## What this test doesn't do yet
 
@@ -133,12 +150,13 @@ android/                         Android app (Kotlin, Jetpack Compose)
   app/src/main/java/.../AutoSync.kt       background sync with WorkManager, and the sync settings
   app/src/main/java/.../LiveUpdates.kt    instant updates while the app is open
   app/src/main/java/.../Push.kt           Firebase push for when the app is closed
+  app/src/main/java/.../AuditScreen.kt    the audit log screen
 package.json       lets Azure App Service install and start the server from the repo root
 server/
   server.js        starts the server and reads the settings
   live.js          live updates for open apps and browsers
   push.js          Firebase push, on when the Firebase settings are there
-  app.js           API: GET /api/notes?q=, GET /api/notes?since=, GET /api/events (live), GET /api/notes/:id, POST /api/notes, GET /photos/:id, access key
+  app.js           API: GET /api/notes?q=, GET /api/notes?since=, GET /api/events (live), GET /api/notes/:id, POST /api/notes, GET /api/audit, GET /photos/:id, access key
   db.js            picks Azure SQL or SQLite
   db-sqlserver.js  Azure SQL / SQL Server tables and queries
   db-sqlite.js     local SQLite tables and queries

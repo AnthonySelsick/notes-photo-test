@@ -76,7 +76,7 @@ object LiveUpdates {
                 val request = Request.Builder()
                     .url(url)
                     .header("Accept", "text/event-stream")
-                    .apply { if (key.isNotEmpty()) header("X-Access-Key", key) }
+                    .identify(key)
                     .build()
                 val c = client.newCall(request)
                 synchronized(this) {

@@ -23,6 +23,17 @@ function open(dataDir) {
       data         BLOB NOT NULL,
       updated_at   INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS audit (
+      id       INTEGER PRIMARY KEY AUTOINCREMENT,
+      at       INTEGER NOT NULL,
+      action   TEXT NOT NULL,
+      note_id  TEXT,
+      source   TEXT NOT NULL,
+      device   TEXT,
+      ip       TEXT,
+      summary  TEXT,
+      details  TEXT
+    );
   `);
 
   const select = `
@@ -42,7 +53,20 @@ function open(dataDir) {
     search: db.prepare(`${select} WHERE n.text LIKE ? ESCAPE '\\' ORDER BY n.created_at DESC LIMIT ?`),
     changed: db.prepare(`${select} WHERE n.received_at >= ? ORDER BY n.received_at, n.id LIMIT ?`),
     photo: db.prepare('SELECT content_type, data, updated_at FROM note_photos WHERE note_id = ?'),
+    addAudit: db.prepare(`INSERT INTO audit (at, action, note_id, source, device, ip, summary, details)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
   };
+  const toAudit = (r) => ({
+    id: Number(r.id),
+    at: Number(r.at),
+    action: r.action,
+    noteId: r.note_id,
+    source: r.source,
+    device: r.device,
+    ip: r.ip,
+    summary: r.summary,
+    details: r.details,
+  });
 
   const toNote = (r) => r && ({
     id: r.id,
@@ -86,8 +110,22 @@ function open(dataDir) {
       const r = q.photo.get(id);
       return r ? { contentType: r.content_type, data: Buffer.from(r.data), version: Number(r.updated_at) } : null;
     },
+    async addAudit(e) {
+      q.addAudit.run(e.at, e.action, e.noteId ?? null, e.source, e.device ?? null, e.ip ?? null, e.summary ?? null, e.details ?? null);
+    },
+    // Newest first. before: only rows older than this id, for paging.
+    async listAudit({ limit = 100, before = null, action = null, source = null } = {}) {
+      // action: a list of actions to keep, or null for all.
+      const where = [];
+      const args = [];
+      if (before != null) { where.push('id < ?'); args.push(before); }
+      if (action?.length) { where.push(`action IN (${action.map(() => '?').join(', ')})`); args.push(...action); }
+      if (source) { where.push('source = ?'); args.push(source); }
+      const sqlText = `SELECT * FROM audit ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`;
+      return db.prepare(sqlText).all(...args, limit).map(toAudit);
+    },
     async reset() {
-      db.exec('DELETE FROM note_photos; DELETE FROM notes;');
+      db.exec('DELETE FROM note_photos; DELETE FROM notes; DELETE FROM audit;');
     },
     async close() {
       db.close();

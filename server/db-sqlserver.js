@@ -20,6 +20,18 @@ IF OBJECT_ID(N'dbo.note_photos', N'U') IS NULL
     content_type NVARCHAR(50)   NOT NULL,
     data         VARBINARY(MAX) NOT NULL,
     updated_at   BIGINT         NOT NULL
+  );
+IF OBJECT_ID(N'dbo.audit', N'U') IS NULL
+  CREATE TABLE dbo.audit (
+    id       BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_audit PRIMARY KEY,
+    at       BIGINT         NOT NULL,
+    action   NVARCHAR(20)   NOT NULL,
+    note_id  NVARCHAR(64)   NULL,
+    source   NVARCHAR(20)   NOT NULL,
+    device   NVARCHAR(100)  NULL,
+    ip       NVARCHAR(64)   NULL,
+    summary  NVARCHAR(200)  NULL,
+    details  NVARCHAR(400)  NULL
   );`;
 
 const SELECT = `
@@ -122,8 +134,47 @@ function open(connectionString) {
       const r = result.recordset[0];
       return r ? { contentType: r.content_type, data: r.data, version: Number(r.updated_at) } : null;
     },
+    async addAudit(e) {
+      const p = await pool();
+      await p.request()
+        .input('at', sql.BigInt, e.at)
+        .input('action', sql.NVarChar(20), e.action)
+        .input('noteId', sql.NVarChar(64), e.noteId ?? null)
+        .input('source', sql.NVarChar(20), e.source)
+        .input('device', sql.NVarChar(100), e.device ?? null)
+        .input('ip', sql.NVarChar(64), e.ip ?? null)
+        .input('summary', sql.NVarChar(200), e.summary ?? null)
+        .input('details', sql.NVarChar(400), e.details ?? null)
+        .query(`INSERT dbo.audit (at, action, note_id, source, device, ip, summary, details)
+                VALUES (@at, @action, @noteId, @source, @device, @ip, @summary, @details)`);
+    },
+    // Newest first. before: only rows older than this id, for paging.
+    async listAudit({ limit = 100, before = null, action = null, source = null } = {}) {
+      const p = await pool();
+      const r = p.request().input('limit', sql.Int, limit);
+      const where = [];
+      if (before != null) { where.push('id < @before'); r.input('before', sql.BigInt, before); }
+      if (action?.length) {
+        action.forEach((a, i) => r.input('action' + i, sql.NVarChar(20), a));
+        where.push(`action IN (${action.map((_, i) => '@action' + i).join(', ')})`);
+      }
+      if (source) { where.push('source = @source'); r.input('source', sql.NVarChar(20), source); }
+      const result = await r.query(`SELECT TOP (@limit) * FROM dbo.audit
+        ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC`);
+      return result.recordset.map((x) => ({
+        id: Number(x.id),
+        at: Number(x.at),
+        action: x.action,
+        noteId: x.note_id,
+        source: x.source,
+        device: x.device,
+        ip: x.ip,
+        summary: x.summary,
+        details: x.details,
+      }));
+    },
     async reset() {
-      await (await pool()).request().batch('DELETE FROM dbo.note_photos; DELETE FROM dbo.notes;');
+      await (await pool()).request().batch('DELETE FROM dbo.note_photos; DELETE FROM dbo.notes; DELETE FROM dbo.audit;');
     },
     async close() {
       if (ready) (await ready.catch(() => null))?.close();

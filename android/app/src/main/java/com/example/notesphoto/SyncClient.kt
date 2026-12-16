@@ -164,7 +164,7 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
         return true
     }
 
-    private fun Request.Builder.withKey(key: String) = apply { if (key.isNotEmpty()) header("X-Access-Key", key) }
+    private fun Request.Builder.withKey(key: String) = identify(key)
 
     private data class RemoteNote(
         val id: String, val text: String, val createdAt: Long, val receivedAt: Long,
@@ -181,6 +181,16 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
     companion object {
         private const val PAGE = 500
         private const val BAD_KEY = "The website didn't accept the access key. Check it in Server settings."
+
+        /** This phone's make and model, which the website's audit log shows, like "Samsung SM-A546E". */
+        val device: String by lazy {
+            val maker = android.os.Build.MANUFACTURER.orEmpty().replaceFirstChar { it.uppercase() }
+            val model = android.os.Build.MODEL.orEmpty()
+            (if (model.startsWith(maker, ignoreCase = true)) model else "$maker $model").trim().take(100)
+                .filter { it.code in 0x20..0x7e }.ifBlank { "Android phone" }
+        }
+
+        fun request(url: HttpUrl, key: String): Request.Builder = Request.Builder().url(url).identify(key.trim())
 
         /** The website answers a saved note with the note itself, so its id must be in the answer. */
         internal fun savedNote(body: String?, id: String): Boolean =
@@ -204,4 +214,11 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
             return "$base/api/notes".toHttpUrlOrNull()
         }
     }
+}
+
+/** Adds the access key and says which app and phone is asking, for the website's audit log. */
+internal fun Request.Builder.identify(key: String): Request.Builder = apply {
+    if (key.isNotEmpty()) header("X-Access-Key", key)
+    header("X-Client", "android")
+    header("X-Device", SyncClient.device)
 }
