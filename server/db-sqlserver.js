@@ -32,15 +32,23 @@ IF OBJECT_ID(N'dbo.audit', N'U') IS NULL
     ip       NVARCHAR(64)   NULL,
     summary  NVARCHAR(200)  NULL,
     details  NVARCHAR(400)  NULL
-  );`;
+  );
+-- Added later: what the phone recognised in the photo, and where it was taken.
+IF COL_LENGTH(N'dbo.notes', N'description') IS NULL ALTER TABLE dbo.notes ADD description NVARCHAR(500) NULL;
+IF COL_LENGTH(N'dbo.notes', N'latitude') IS NULL ALTER TABLE dbo.notes ADD latitude FLOAT NULL;
+IF COL_LENGTH(N'dbo.notes', N'longitude') IS NULL ALTER TABLE dbo.notes ADD longitude FLOAT NULL;`;
 
 const SELECT = `
-  SELECT n.id, n.[text], n.created_at, n.received_at, p.updated_at AS photo_version
+  SELECT n.id, n.[text], n.description, n.latitude, n.longitude, n.created_at, n.received_at,
+    p.updated_at AS photo_version
   FROM dbo.notes n LEFT JOIN dbo.note_photos p ON p.note_id = n.id`;
 
 const toNote = (r) => r && ({
   id: r.id,
   text: r.text,
+  description: r.description ?? null,
+  latitude: r.latitude ?? null,
+  longitude: r.longitude ?? null,
   // BIGINT columns come back as strings.
   createdAt: Number(r.created_at),
   receivedAt: Number(r.received_at),
@@ -68,7 +76,8 @@ function open(connectionString) {
     async check() {
       await (await pool()).request().query('SELECT 1 AS ok');
     },
-    async saveNote({ id, text, createdAt, photo }) {
+    // description and location are left as they are when not given (undefined).
+    async saveNote({ id, text, createdAt, photo, description, location }) {
       const p = await pool();
       const r = p.request()
         .input('id', sql.NVarChar(64), id)
@@ -77,7 +86,12 @@ function open(connectionString) {
         .input('now', sql.BigInt, Date.now())
         .input('hasPhoto', sql.Bit, photo ? 1 : 0)
         .input('contentType', sql.NVarChar(50), photo ? photo.contentType : null)
-        .input('data', sql.VarBinary(sql.MAX), photo ? photo.data : null);
+        .input('data', sql.VarBinary(sql.MAX), photo ? photo.data : null)
+        .input('setDescription', sql.Bit, description !== undefined ? 1 : 0)
+        .input('description', sql.NVarChar(500), description ?? null)
+        .input('setLocation', sql.Bit, location !== undefined ? 1 : 0)
+        .input('latitude', sql.Float, location?.latitude ?? null)
+        .input('longitude', sql.Float, location?.longitude ?? null);
       const result = await r.query(`
         SET XACT_ABORT ON;
         BEGIN TRANSACTION;
@@ -95,6 +109,8 @@ function open(connectionString) {
               INSERT dbo.note_photos (note_id, content_type, data, updated_at)
               VALUES (@id, @contentType, @data, @now);
           END
+          IF @setDescription = 1 UPDATE dbo.notes SET description = @description WHERE id = @id;
+          IF @setLocation = 1 UPDATE dbo.notes SET latitude = @latitude, longitude = @longitude WHERE id = @id;
         COMMIT;
         ${SELECT} WHERE n.id = @id;`);
       return toNote(result.recordset[0]);
@@ -115,7 +131,7 @@ function open(connectionString) {
       // [ is a wildcard in SQL Server's LIKE as well as % and _.
       r.input('pattern', sql.NVarChar(sql.MAX), `%${text.replace(/[\\%_[]/g, (c) => '\\' + c)}%`);
       const result = await r.query(
-        `${SELECT.replace('SELECT', 'SELECT TOP (@limit)')} WHERE n.[text] LIKE @pattern ESCAPE '\\' ORDER BY n.created_at DESC`
+        `${SELECT.replace('SELECT', 'SELECT TOP (@limit)')} WHERE (n.[text] LIKE @pattern ESCAPE '\\' OR n.description LIKE @pattern ESCAPE '\\') ORDER BY n.created_at DESC`
       );
       return result.recordset.map(toNote);
     },

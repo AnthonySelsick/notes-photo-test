@@ -309,7 +309,7 @@ private fun RecentCard(note: Note, onClick: () -> Unit) {
             }
             Column(Modifier.padding(12.dp)) {
                 Text(
-                    note.text.ifBlank { "Photo" },
+                    note.text.ifBlank { note.description?.takeIf { it.isNotBlank() } ?: "Photo" },
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium,

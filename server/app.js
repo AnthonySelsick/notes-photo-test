@@ -87,6 +87,10 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
   const toJson = (n) => ({
     id: n.id,
     text: n.text,
+    // What the phone recognised in the photo, like "Dog, Grass, Pet", and where it was taken.
+    description: n.description ?? null,
+    latitude: n.latitude ?? null,
+    longitude: n.longitude ?? null,
     createdAt: n.createdAt,
     receivedAt: n.receivedAt,
     photoUrl: n.photoVersion ? `/photos/${n.id}?v=${n.photoVersion}` : null,
@@ -170,6 +174,28 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
     if (typeof text !== 'string' || text.length > 10000) return res.status(400).json({ error: 'text is missing or too long' });
     if (!Number.isSafeInteger(createdAt) || createdAt <= 0) return res.status(400).json({ error: 'createdAt is missing or invalid' });
 
+    // Optional, sent by app 0.7 and later. Left out means "keep what's there";
+    // an empty description means the phone looked and found nothing.
+    let description;
+    if (req.body.description !== undefined) {
+      if (typeof req.body.description !== 'string') return res.status(400).json({ error: 'description is invalid' });
+      description = req.body.description.replace(/\s+/g, ' ').trim().slice(0, 500);
+    }
+    let location;
+    const { latitude: lat, longitude: lng } = req.body;
+    if (lat !== undefined || lng !== undefined) {
+      if (lat === '' && lng === '') location = null; // the photo has no location
+      else {
+        const latitude = Number(lat);
+        const longitude = Number(lng);
+        if (lat === '' || lng === '' || !Number.isFinite(latitude) || !Number.isFinite(longitude)
+          || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+          return res.status(400).json({ error: 'latitude and longitude are invalid' });
+        }
+        location = { latitude, longitude };
+      }
+    }
+
     const before = await db.getNote(id);
     let photo = req.file ? { contentType: req.file.mimetype, data: req.file.buffer } : null;
     // The phone sends its photo again with every edit. The same picture isn't stored
@@ -178,19 +204,29 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
       const current = await db.getPhoto(id);
       if (current && current.data.equals(photo.data)) photo = null;
     }
-    const saved = await db.saveNote({ id, text, createdAt, photo });
+    const saved = await db.saveNote({ id, text, createdAt, photo, description, location });
     res.status(before ? 200 : 201).json(toJson(saved));
     live.noteSaved(saved);
     push.noteSaved(saved);
 
     // A note sent again unchanged (a retry) isn't logged.
+    const summary = snippet(text) || (saved.description ? 'Photo: ' + snippet(saved.description) : null);
     if (!before) {
-      await audit(req, { action: 'created', noteId: id, summary: snippet(text), details: photo ? 'With a photo' : 'Text only' });
+      const parts = [photo ? 'With a photo' : 'Text only'];
+      if (saved.description) parts.push(`showing ${saved.description}`);
+      if (saved.latitude != null) parts.push('GPS location');
+      await audit(req, { action: 'created', noteId: id, summary, details: parts.join(', ').slice(0, 400) });
     } else {
       const changes = [];
       if (before.text !== text) changes.push('Text changed');
       if (photo) changes.push(before.photoVersion ? 'Photo replaced' : 'Photo added');
-      if (changes.length) await audit(req, { action: 'updated', noteId: id, summary: snippet(text), details: changes.join(', ') });
+      if ((before.description ?? null) !== (saved.description ?? null) && saved.description) {
+        changes.push(`${before.description ? 'Recognised again' : 'Recognised'}: ${saved.description}`);
+      }
+      if (before.latitude !== saved.latitude || before.longitude !== saved.longitude) {
+        changes.push(saved.latitude == null ? 'GPS location removed' : before.latitude == null ? 'GPS location added' : 'GPS location changed');
+      }
+      if (changes.length) await audit(req, { action: 'updated', noteId: id, summary, details: changes.join(', ').slice(0, 400) });
     }
   }));
 

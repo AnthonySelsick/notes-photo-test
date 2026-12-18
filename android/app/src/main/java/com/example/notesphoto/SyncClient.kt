@@ -64,6 +64,12 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
                     .addFormDataPart("id", note.id)
                     .addFormDataPart("text", note.text)
                     .addFormDataPart("createdAt", note.createdAt.toString())
+                // What's in the photo, once the phone has looked; left out until then, so the
+                // website keeps what it has.
+                note.description?.let { form.addFormDataPart("description", it) }
+                // Where the photo was taken. Two empty values tell the website there is none.
+                form.addFormDataPart("latitude", note.latitude?.toString() ?: "")
+                form.addFormDataPart("longitude", note.longitude?.toString() ?: "")
                 note.photoPath?.let(::File)?.takeIf { it.exists() }?.let { photo ->
                     form.addFormDataPart("photo", photo.name, photo.asRequestBody("image/jpeg".toMediaType()))
                 }
@@ -121,6 +127,9 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
                             receivedAt = o.getLong("receivedAt"),
                             photoUrl = if (o.isNull("photoUrl")) null else o.getString("photoUrl"),
                             photoVersion = if (o.isNull("photoVersion")) null else o.getLong("photoVersion"),
+                            description = if (!o.has("description") || o.isNull("description")) null else o.getString("description"),
+                            latitude = if (!o.has("latitude") || o.isNull("latitude")) null else o.getDouble("latitude"),
+                            longitude = if (!o.has("longitude") || o.isNull("longitude")) null else o.getDouble("longitude"),
                         )
                         if (take(remote, url, key)) received++
                         newest = maxOf(newest, remote.receivedAt)
@@ -143,8 +152,12 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
     private fun take(remote: RemoteNote, url: HttpUrl, key: String): Boolean {
         val local = db.get(remote.id)
         if (local != null && !local.synced) return false // edited here; ours goes up next send
-        if (local != null && local.text == remote.text && local.remotePhotoVersion == remote.photoVersion &&
+        val samePhoto = local != null && local.remotePhotoVersion == remote.photoVersion &&
             (remote.photoVersion == null || local.photoPath != null)
+        // A new photo needs a new look; otherwise keep what this phone already found.
+        val description = if (samePhoto) remote.description ?: local?.description else remote.description
+        if (local != null && samePhoto && local.text == remote.text && local.description == description &&
+            local.latitude == remote.latitude && local.longitude == remote.longitude
         ) return false
 
         var photoPath = local?.photoPath
@@ -159,7 +172,13 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
             }
             photoPath = file.path
         }
-        db.save(Note(remote.id, remote.text, photoPath, remote.createdAt, synced = true, remotePhotoVersion = remote.photoVersion))
+        db.save(
+            Note(
+                remote.id, remote.text, photoPath, remote.createdAt, synced = true, remotePhotoVersion = remote.photoVersion,
+                description = if (photoPath == null) null else description,
+                latitude = remote.latitude, longitude = remote.longitude,
+            )
+        )
         local?.photoPath?.takeIf { it != photoPath }?.let { File(it).delete() }
         return true
     }
@@ -169,6 +188,7 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
     private data class RemoteNote(
         val id: String, val text: String, val createdAt: Long, val receivedAt: Long,
         val photoUrl: String?, val photoVersion: Long?,
+        val description: String?, val latitude: Double?, val longitude: Double?,
     )
 
     private sealed class Outcome {

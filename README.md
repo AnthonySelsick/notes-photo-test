@@ -84,6 +84,17 @@ If Android Studio offers to update the Gradle plugin or library versions, that's
 - Big pictures are shrunk to 1600 px in the browser before they're sent, the same size the app uses.
 - The note reaches the phones at once through live updates and push, and otherwise on their next sync.
 
+## Photo recognition and GPS
+
+- In the app (0.7 and later), every photo is looked at on the phone with Google ML Kit image labelling, which says what's in it, like "Dog, Grass, Pet". It runs on the phone, works offline and costs nothing: no Azure resource or key.
+- The description shows under the photo and can be corrected before saving. It's stored with the note (`description` column, on the phone and on the website) and is searchable in both.
+- Where the photo was taken is stored as `latitude` and `longitude`:
+  - **Take photo** uses the camera's own GPS tags, or else where the phone is right then. The app asks once for location permission, on the first photo; saying no just means no location.
+  - **Choose photo** uses only the photo's own GPS tags, since an old photo may be from somewhere else. Android's photo picker often removes them.
+- Photos added on the website, and photos saved before 0.7, are described by the phone on its next sync, and the description goes back to the website.
+- On the website, the description shows as tags on each note and in the note viewer, with a **Location** row that opens the spot in Google Maps.
+- The website creates the new columns itself on start. API: `POST /api/notes` takes optional `description`, `latitude` and `longitude` (two empty values remove the location), and notes come back with them.
+
 ## Audit log
 
 - The website keeps an `audit` table (created by itself on start, like the others) with one row for every note added or changed, from a phone or the website, and every sign-in, failed sign-in and sign-out on the website.
@@ -151,6 +162,7 @@ android/                         Android app (Kotlin, Jetpack Compose)
   app/src/main/java/.../LiveUpdates.kt    instant updates while the app is open
   app/src/main/java/.../Push.kt           Firebase push for when the app is closed
   app/src/main/java/.../AuditScreen.kt    the audit log screen
+  app/src/main/java/.../PhotoInfo.kt      what's in a photo (ML Kit, on the phone) and where it was taken
 package.json       lets Azure App Service install and start the server from the repo root
 server/
   server.js        starts the server and reads the settings

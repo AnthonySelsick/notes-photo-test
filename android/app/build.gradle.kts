@@ -18,8 +18,8 @@ android {
         applicationId = "com.example.notesphoto"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.6"
+        versionCode = 7
+        versionName = "0.7"
     }
 
     // A fixed test key, kept in the repo, so every build from GitHub is signed the same way
@@ -63,6 +63,8 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
+    // Recognises what is in a photo, on the phone itself: free, works offline, no account.
+    implementation("com.google.mlkit:image-labeling:17.0.9")
     implementation(platform("com.google.firebase:firebase-bom:34.2.0"))
     implementation("com.google.firebase:firebase-messaging")
     debugImplementation("androidx.compose.ui:ui-tooling")

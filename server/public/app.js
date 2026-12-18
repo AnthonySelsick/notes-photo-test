@@ -51,6 +51,8 @@ const ICONS = {
   globe: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9s1-6.5 3.5-9z',
   check: 'M5 12.5l4.5 4.5L19 7',
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  pin: 'M12 21s-6.5-6.1-6.5-11.2a6.5 6.5 0 0 1 13 0C18.5 14.9 12 21 12 21zM12 12.3a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
+  tag: 'M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9zM7.5 7.5h.01',
 };
 function icon(name, size) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -109,9 +111,25 @@ function highlighted(text, query) {
   return frag;
 }
 
+// What the phone recognised in the photo, like "Dog, Grass, Pet", as small tags.
+function photoLabels(n, max) {
+  const words = (n.description || '').split(',').map((w) => w.trim()).filter(Boolean);
+  if (!words.length) return null;
+  const shown = max ? words.slice(0, max) : words;
+  return h('span', { class: 'labels', title: 'Recognised in the photo' },
+    shown.map((w) => h('span', { class: 'label' }, highlighted(w, state.query))),
+    words.length > shown.length && h('span', { class: 'label more', text: '+' + (words.length - shown.length) }));
+}
+
+function hasPlace(n) { return Number.isFinite(n.latitude) && Number.isFinite(n.longitude); }
+function placeText(n) { return `${n.latitude.toFixed(5)}, ${n.longitude.toFixed(5)}`; }
+function mapUrl(n) {
+  return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(`${n.latitude},${n.longitude}`);
+}
+
 const initial = (n) => (n.text.trim()[0] || '•').toUpperCase();
 const tone = (id) => 'v' + ([...id].reduce((a, c) => a + c.charCodeAt(0), 0) % 4);
-const title = (n) => n.text.trim() || 'Photo';
+const title = (n) => n.text.trim() || n.description || 'Photo';
 
 function toast(message, action) {
   const el = h('div', { class: 'toast', role: 'status' },
@@ -480,7 +498,9 @@ function noteCard(n, list) {
     media,
     h('div', { class: 'card-body' },
       h('p', { class: 'card-text' }, highlighted(n.text || 'Photo', state.query)),
-      h('div', { class: 'card-meta' }, icon('clock', 14), ago(n.createdAt), n.photoUrl && h('span', { class: 'badge badge-photo', text: 'Photo' }))));
+      photoLabels(n, 4),
+      h('div', { class: 'card-meta' }, icon('clock', 14), ago(n.createdAt), n.photoUrl && h('span', { class: 'badge badge-photo', text: 'Photo' }),
+        hasPlace(n) && h('span', { class: 'meta-place', title: 'Has a GPS location' }, icon('pin', 14)))));
 }
 
 function noteRow(n, list) {
@@ -490,6 +510,7 @@ function noteRow(n, list) {
       : h('span', { class: 'thumb text-only', text: initial(n) }),
     h('span', { class: 'row-main' },
       h('p', {}, highlighted(n.text || 'Photo', state.query)),
+      photoLabels(n, 3),
       h('small', { text: fmtDateTime.format(new Date(n.createdAt)) })),
     state.fresh.has(n.id) && h('span', { class: 'badge', style: 'background:#16a34a;color:#fff', text: 'New' }),
     icon('right', 18));
@@ -521,7 +542,7 @@ function photosPage() {
   } else {
     content = h('div', { class: 'gallery' }, list.map((n) =>
       h('button', { type: 'button', onclick: () => openNote(n, list), 'aria-label': 'Open photo: ' + title(n).slice(0, 80) },
-        h('img', { src: n.photoUrl, alt: n.text.slice(0, 120), loading: 'lazy' }),
+        h('img', { src: n.photoUrl, alt: (n.text || n.description || '').slice(0, 120), loading: 'lazy' }),
         h('span', { class: 'cap' }, h('b', { text: title(n).slice(0, 60) }), h('br'), ago(n.createdAt)))));
   }
   return h('div', { class: 'page container' },
@@ -970,7 +991,7 @@ function drawViewer() {
   const nav = (dir) => { viewing.index = (index + dir + list.length) % list.length; drawViewer(); };
   const many = list.length > 1;
   viewer.replaceChildren(h('div', { class: 'viewer' + (n.photoUrl ? '' : ' no-photo') },
-    n.photoUrl && h('div', { class: 'viewer-media' }, h('img', { src: n.photoUrl, alt: n.text.slice(0, 120) })),
+    n.photoUrl && h('div', { class: 'viewer-media' }, h('img', { src: n.photoUrl, alt: (n.text || n.description || '').slice(0, 120) })),
     h('div', { class: 'viewer-side' },
       h('div', { class: 'viewer-top' },
         many && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Previous note', onclick: () => nav(-1) }, icon('left')),
@@ -980,10 +1001,15 @@ function drawViewer() {
         n.text && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Copy the note text', onclick: () => copy(n.text) }, icon('copy')),
         h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => viewer.close() }, icon('x'))),
       h('p', { class: 'viewer-text' }, highlighted(n.text || 'Photo without text', state.query)),
+      n.photoUrl && h('div', { class: 'viewer-labels' },
+        h('span', { class: 'muted' }, icon('tag', 15), 'In the photo'),
+        photoLabels(n) || h('span', { class: 'muted', text: n.description === '' ? 'Nothing recognised' : 'Not looked at yet. The phone app does this on its next sync.' })),
       h('dl', { class: 'viewer-meta' },
         h('div', {}, h('dt', { text: 'Written' }), h('dd', { text: fmtDateTime.format(new Date(n.createdAt)) })),
         h('div', {}, h('dt', { text: 'Last synced' }), h('dd', { text: n.receivedAt ? ago(n.receivedAt) : '–' })),
-        h('div', {}, h('dt', { text: 'Photo' }), h('dd', { text: n.photoUrl ? 'Yes' : 'No' }))))));
+        h('div', {}, h('dt', { text: 'Photo' }), h('dd', { text: n.photoUrl ? 'Yes' : 'No' })),
+        hasPlace(n) && h('div', {}, h('dt', { text: 'Location' }),
+          h('dd', {}, h('a', { href: mapUrl(n), target: '_blank', rel: 'noopener noreferrer', title: 'Open in Google Maps' }, icon('pin', 14), placeText(n))))))));
 }
 viewer.addEventListener('click', (e) => { if (e.target === viewer) viewer.close(); });
 viewer.addEventListener('keydown', (e) => {

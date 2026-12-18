@@ -332,6 +332,14 @@ main { flex: 1; width: 100%; outline: none; }
 .badge { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; text-transform: uppercase; letter-spacing: .05em; }
 .badge-new { position: absolute; top: 10px; left: 10px; background: #16a34a; color: #fff; box-shadow: 0 6px 14px -6px rgba(22, 163, 74, .9); }
 .badge-photo { background: var(--accent-soft); color: var(--accent); }
+.labels { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 8px; }
+.label { font-size: 12px; line-height: 1.4; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+.label.more { font-weight: 600; }
+.row-main .labels { margin: 4px 0 2px; }
+.meta-place { display: inline-flex; color: var(--accent); }
+.viewer-labels { display: grid; gap: 8px; margin: 0 0 16px; }
+.viewer-labels > .muted { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.viewer-meta dd a { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); }
 .card.fresh { animation: arrive 1.2s ease; }
 @keyframes arrive { 0% { box-shadow: 0 0 0 0 rgba(22, 163, 74, .6); } 100% { box-shadow: 0 0 0 16px rgba(22, 163, 74, 0); } }
 mark { background: #fde68a; color: #0f172a; border-radius: 4px; padding: 0 2px; }

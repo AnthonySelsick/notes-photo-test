@@ -15,13 +15,23 @@ data class Note(
     val synced: Boolean = false,
     /** The website's version of this note's photo, once known. Saves downloading it again. */
     val remotePhotoVersion: Long? = null,
-)
+    /**
+     * What's in the photo, recognised on the phone, like "Dog, Grass, Pet".
+     * null = not looked at yet; "" = looked and found nothing.
+     */
+    val description: String? = null,
+    /** Where the photo was taken, when known. */
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+) {
+    val hasLocation: Boolean get() = latitude != null && longitude != null
+}
 
 /**
  * The phone's own store: one SQLite table, read and written with plain SQL so it is
  * easy to see what is going on. Search is a case-insensitive match on the note text.
  */
-class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 3) {
+class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 4) {
 
     companion object {
         @Volatile private var instance: NoteDb? = null
@@ -42,7 +52,10 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
                 photo_path TEXT,
                 created_at INTEGER NOT NULL,
                 synced     INTEGER NOT NULL DEFAULT 0,
-                remote_photo_version INTEGER
+                remote_photo_version INTEGER,
+                description TEXT,
+                latitude   REAL,
+                longitude  REAL
             )
             """.trimIndent()
         )
@@ -55,6 +68,12 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
         if (oldVersion < 2) db.execSQL("UPDATE notes SET synced = 0")
         // Version 3 brings notes down from the website too, and remembers which photo it has.
         if (oldVersion < 3) db.execSQL("ALTER TABLE notes ADD COLUMN remote_photo_version INTEGER")
+        // Version 4 recognises what's in photos and records where they were taken.
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE notes ADD COLUMN description TEXT")
+            db.execSQL("ALTER TABLE notes ADD COLUMN latitude REAL")
+            db.execSQL("ALTER TABLE notes ADD COLUMN longitude REAL")
+        }
     }
 
     fun list(query: String): List<Note> {
@@ -64,7 +83,7 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
         } else {
             val escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             readableDatabase.rawQuery(
-                "SELECT * FROM notes WHERE text LIKE ? ESCAPE '\\' ORDER BY created_at DESC",
+                "SELECT * FROM notes WHERE text LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\' ORDER BY created_at DESC",
                 arrayOf("%$escaped%")
             )
         }
@@ -89,6 +108,9 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
             put("created_at", note.createdAt)
             put("synced", if (note.synced) 1 else 0)
             put("remote_photo_version", note.remotePhotoVersion)
+            put("description", note.description)
+            put("latitude", note.latitude)
+            put("longitude", note.longitude)
         }
         writableDatabase.insertWithOnConflict("notes", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -100,9 +122,26 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
     fun markSynced(sent: Note, remotePhotoVersion: Long?) {
         writableDatabase.execSQL(
             "UPDATE notes SET synced = 1, remote_photo_version = ? " +
-                "WHERE id = ? AND text = ? AND IFNULL(photo_path, '') = ?",
-            arrayOf<Any?>(remotePhotoVersion, sent.id, sent.text, sent.photoPath ?: "")
+                "WHERE id = ? AND text = ? AND IFNULL(photo_path, '') = ? AND IFNULL(description, char(1)) = ?",
+            arrayOf<Any?>(remotePhotoVersion, sent.id, sent.text, sent.photoPath ?: "", sent.description ?: "\u0001")
         )
+    }
+
+    /** Notes with a photo that hasn't been looked at yet, such as ones added on the website. */
+    fun undescribed(limit: Int): List<Note> =
+        readableDatabase.rawQuery(
+            "SELECT * FROM notes WHERE photo_path IS NOT NULL AND description IS NULL ORDER BY created_at DESC LIMIT $limit", null,
+        ).use { c -> buildList { while (c.moveToNext()) add(c.toNote()) } }
+
+    /** Sets a note's description, if it still has the same photo and none was set meanwhile. */
+    fun setDescription(id: String, photoPath: String, description: String): Boolean {
+        val values = ContentValues().apply {
+            put("description", description)
+            put("synced", 0)
+        }
+        return writableDatabase.update(
+            "notes", values, "id = ? AND photo_path = ? AND description IS NULL", arrayOf(id, photoPath),
+        ) > 0
     }
 
     fun unsyncedCount(): Int =
@@ -125,5 +164,8 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
         createdAt = getLong(getColumnIndexOrThrow("created_at")),
         synced = getInt(getColumnIndexOrThrow("synced")) == 1,
         remotePhotoVersion = getColumnIndexOrThrow("remote_photo_version").let { if (isNull(it)) null else getLong(it) },
+        description = getColumnIndexOrThrow("description").let { if (isNull(it)) null else getString(it) },
+        latitude = getColumnIndexOrThrow("latitude").let { if (isNull(it)) null else getDouble(it) },
+        longitude = getColumnIndexOrThrow("longitude").let { if (isNull(it)) null else getDouble(it) },
     )
 }

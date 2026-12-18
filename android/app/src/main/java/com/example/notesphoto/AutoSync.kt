@@ -64,6 +64,9 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         var result = client.sync(address, SyncPrefs.key(ctx), SyncPrefs.since(ctx))
         result.movedTo?.let { SyncPrefs.setAddress(ctx, it) }
         SyncPrefs.setSince(ctx, result.since)
+        // Say what's in photos that came from the website, or were saved before recognition
+        // was added. The descriptions then go back up in the rounds below.
+        PhotoLabels.describeMissing(ctx, db)
         // Notes saved while this ran go up straight away.
         val received = result.received
         var sent = result.sent
@@ -87,6 +90,7 @@ object SyncPrefs {
     private const val KEY_LAST_AT = "last_sync_at"
     private const val KEY_LAST_ERROR = "last_sync_error"
     private const val KEY_LAST_MESSAGE = "last_sync_message"
+    private const val KEY_ASKED_LOCATION = "asked_location"
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -97,6 +101,10 @@ object SyncPrefs {
     fun lastAt(c: Context): Long = prefs(c).getLong(KEY_LAST_AT, 0)
     fun lastError(c: Context): String? = prefs(c).getString(KEY_LAST_ERROR, null)
     fun lastMessage(c: Context): String? = prefs(c).getString(KEY_LAST_MESSAGE, null)
+
+    /** Whether the app has already asked once to use the phone's location for photos. */
+    fun askedLocation(c: Context): Boolean = prefs(c).getBoolean(KEY_ASKED_LOCATION, false)
+    fun setAskedLocation(c: Context) = prefs(c).edit().putBoolean(KEY_ASKED_LOCATION, true).apply()
 
     fun setAddress(c: Context, address: String) = prefs(c).edit().putString(KEY_SERVER, address.trim()).apply()
     fun setSince(c: Context, since: Long) = prefs(c).edit().putLong(KEY_SINCE, since).apply()

@@ -311,3 +311,65 @@ describe('audit log', () => {
     assert.equal((await fetch(`${s.base}/api/audit`)).status, 401);
   });
 });
+
+describe('photo description and GPS location', () => {
+  let s;
+  before(async () => { s = await start(); });
+  after(async () => { await s.stop(); });
+  const post = (fields, photo) => fetch(`${s.base}/api/notes`, { method: 'POST', headers: { 'X-Client': 'android', 'X-Device': 'Pixel 8' }, body: form(fields, photo) });
+  const get = async (id) => (await fetch(`${s.base}/api/notes/${id}`)).json();
+
+  test('stores what is in the photo and where it was taken, and searches the description', async () => {
+    const id = 'geo-note-0001';
+    let res = await post({ id, text: '', createdAt: 5, description: '  Dog,   Grass  ', latitude: '-26.2041', longitude: '28.0473' }, JPEG);
+    assert.equal(res.status, 201);
+    let n = await res.json();
+    assert.equal(n.description, 'Dog, Grass');
+    assert.equal(n.latitude, -26.2041);
+    assert.equal(n.longitude, 28.0473);
+
+    const found = await (await fetch(`${s.base}/api/notes?q=grass`)).json();
+    assert.deepEqual(found.map((x) => x.id), [id]);
+
+    // An older app that doesn't send them leaves them as they are.
+    res = await post({ id, text: 'Our dog', createdAt: 5 }, JPEG);
+    n = await res.json();
+    assert.equal(n.description, 'Dog, Grass');
+    assert.equal(n.latitude, -26.2041);
+
+    // Empty values clear the location; an empty description means "looked, found nothing".
+    n = await (await post({ id, text: 'Our dog', createdAt: 5, description: '', latitude: '', longitude: '' })).json();
+    assert.equal(n.description, '');
+    assert.equal(n.latitude, null);
+    assert.equal(n.longitude, null);
+    assert.equal((await get(id)).latitude, null);
+
+    // The phone's changes go through to other phones.
+    const changed = await (await fetch(`${s.base}/api/notes?since=0`)).json();
+    assert.ok('description' in changed[0] && 'latitude' in changed[0]);
+
+    const log = await (await fetch(`${s.base}/api/audit`)).json();
+    assert.deepEqual(log.map((r) => r.details), [
+      'GPS location removed',
+      'Text changed',
+      'With a photo, showing Dog, Grass, GPS location',
+    ]);
+    assert.equal(log[2].summary, 'Photo: Dog, Grass');
+  });
+
+  test('a web photo described later by a phone is logged as recognised', async () => {
+    const id = 'geo-note-0002';
+    await post({ id, text: 'From the website', createdAt: 6 }, PNG);
+    const n = await (await post({ id, text: 'From the website', createdAt: 6, description: 'Building', latitude: '', longitude: '' }, PNG)).json();
+    assert.equal(n.description, 'Building');
+    const [latest] = await (await fetch(`${s.base}/api/audit`)).json();
+    assert.equal(latest.details, 'Recognised: Building');
+  });
+
+  test('rejects a bad location', async () => {
+    for (const bad of [{ latitude: '91', longitude: '0' }, { latitude: '10' }, { latitude: 'x', longitude: '1' }, { latitude: '', longitude: '5' }]) {
+      const res = await post({ id: 'geo-note-0003', text: 'x', createdAt: 7, ...bad });
+      assert.equal(res.status, 400, JSON.stringify(bad));
+    }
+  });
+});

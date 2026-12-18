@@ -95,14 +95,25 @@ private fun NoteRow(note: Note, onClick: () -> Unit) {
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    note.text.ifBlank { "(photo only)" },
+                    note.text.ifBlank { note.description?.takeIf { it.isNotBlank() } ?: "(photo only)" },
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyLarge,
                 )
+                // What's in the photo, under the note's own words.
+                if (note.text.isNotBlank() && !note.description.isNullOrBlank()) {
+                    Text(
+                        note.description,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    formatDate(note.createdAt) + if (note.synced) "" else "  ·  not sent yet",
+                    formatDate(note.createdAt) + (if (note.hasLocation) "  ·  location" else "") +
+                        if (note.synced) "" else "  ·  not sent yet",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

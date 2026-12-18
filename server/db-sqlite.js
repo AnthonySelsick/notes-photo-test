@@ -35,9 +35,16 @@ function open(dataDir) {
       details  TEXT
     );
   `);
+  // Added later: what the phone recognised in the photo, and where it was taken.
+  // Older databases get the columns on start.
+  const columns = new Set(db.prepare('PRAGMA table_info(notes)').all().map((c) => c.name));
+  for (const [name, type] of [['description', 'TEXT'], ['latitude', 'REAL'], ['longitude', 'REAL']]) {
+    if (!columns.has(name)) db.exec(`ALTER TABLE notes ADD COLUMN ${name} ${type}`);
+  }
 
   const select = `
-    SELECT n.id, n.text, n.created_at, n.received_at, p.updated_at AS photo_version
+    SELECT n.id, n.text, n.description, n.latitude, n.longitude, n.created_at, n.received_at,
+      p.updated_at AS photo_version
     FROM notes n LEFT JOIN note_photos p ON p.note_id = n.id`;
   const q = {
     upsertNote: db.prepare(`
@@ -48,9 +55,12 @@ function open(dataDir) {
       INSERT INTO note_photos (note_id, content_type, data, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(note_id) DO UPDATE SET content_type = excluded.content_type,
         data = excluded.data, updated_at = excluded.updated_at`),
+    setDescription: db.prepare('UPDATE notes SET description = ? WHERE id = ?'),
+    setLocation: db.prepare('UPDATE notes SET latitude = ?, longitude = ? WHERE id = ?'),
     get: db.prepare(`${select} WHERE n.id = ?`),
     list: db.prepare(`${select} ORDER BY n.created_at DESC LIMIT ?`),
-    search: db.prepare(`${select} WHERE n.text LIKE ? ESCAPE '\\' ORDER BY n.created_at DESC LIMIT ?`),
+    search: db.prepare(`${select} WHERE n.text LIKE ?1 ESCAPE '\\' OR n.description LIKE ?1 ESCAPE '\\'
+      ORDER BY n.created_at DESC LIMIT ?2`),
     changed: db.prepare(`${select} WHERE n.received_at >= ? ORDER BY n.received_at, n.id LIMIT ?`),
     photo: db.prepare('SELECT content_type, data, updated_at FROM note_photos WHERE note_id = ?'),
     addAudit: db.prepare(`INSERT INTO audit (at, action, note_id, source, device, ip, summary, details)
@@ -71,6 +81,9 @@ function open(dataDir) {
   const toNote = (r) => r && ({
     id: r.id,
     text: r.text,
+    description: r.description ?? null,
+    latitude: r.latitude ?? null,
+    longitude: r.longitude ?? null,
     createdAt: Number(r.created_at),
     receivedAt: Number(r.received_at),
     photoVersion: r.photo_version == null ? null : Number(r.photo_version),
@@ -81,12 +94,16 @@ function open(dataDir) {
     async check() {
       db.prepare('SELECT 1').get();
     },
-    async saveNote({ id, text, createdAt, photo }) {
+    // description and location are left as they are when not given (undefined),
+    // so an older app that doesn't send them doesn't wipe them.
+    async saveNote({ id, text, createdAt, photo, description, location }) {
       const now = Date.now();
       db.exec('BEGIN');
       try {
         q.upsertNote.run(id, text, createdAt, now);
         if (photo) q.upsertPhoto.run(id, photo.contentType, photo.data, now);
+        if (description !== undefined) q.setDescription.run(description, id);
+        if (location !== undefined) q.setLocation.run(location?.latitude ?? null, location?.longitude ?? null, id);
         db.exec('COMMIT');
       } catch (e) {
         db.exec('ROLLBACK');
