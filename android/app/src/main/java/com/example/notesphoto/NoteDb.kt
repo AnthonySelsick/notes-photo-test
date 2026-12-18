@@ -23,6 +23,8 @@ data class Note(
     /** Where the photo was taken, when known. */
     val latitude: Double? = null,
     val longitude: Double? = null,
+    /** A sentence about the photo from the website (Azure AI Vision), like "A dog lying on the grass". */
+    val caption: String? = null,
 ) {
     val hasLocation: Boolean get() = latitude != null && longitude != null
 }
@@ -31,7 +33,7 @@ data class Note(
  * The phone's own store: one SQLite table, read and written with plain SQL so it is
  * easy to see what is going on. Search is a case-insensitive match on the note text.
  */
-class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 4) {
+class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 5) {
 
     companion object {
         @Volatile private var instance: NoteDb? = null
@@ -55,7 +57,8 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
                 remote_photo_version INTEGER,
                 description TEXT,
                 latitude   REAL,
-                longitude  REAL
+                longitude  REAL,
+                caption    TEXT
             )
             """.trimIndent()
         )
@@ -74,6 +77,8 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
             db.execSQL("ALTER TABLE notes ADD COLUMN latitude REAL")
             db.execSQL("ALTER TABLE notes ADD COLUMN longitude REAL")
         }
+        // Version 5 keeps the website's sentence about each photo.
+        if (oldVersion < 5) db.execSQL("ALTER TABLE notes ADD COLUMN caption TEXT")
     }
 
     fun list(query: String): List<Note> {
@@ -83,7 +88,7 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
         } else {
             val escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             readableDatabase.rawQuery(
-                "SELECT * FROM notes WHERE text LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\' ORDER BY created_at DESC",
+                "SELECT * FROM notes WHERE text LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\' OR caption LIKE ?1 ESCAPE '\\' ORDER BY created_at DESC",
                 arrayOf("%$escaped%")
             )
         }
@@ -111,6 +116,7 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
             put("description", note.description)
             put("latitude", note.latitude)
             put("longitude", note.longitude)
+            put("caption", note.caption)
         }
         writableDatabase.insertWithOnConflict("notes", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -144,6 +150,14 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
         ) > 0
     }
 
+    /** Takes the website's caption for a note edited here and not sent yet, if it's for the same photo. */
+    fun setCaption(id: String, remotePhotoVersion: Long, caption: String?) {
+        writableDatabase.execSQL(
+            "UPDATE notes SET caption = ? WHERE id = ? AND remote_photo_version = ?",
+            arrayOf<Any?>(caption, id, remotePhotoVersion),
+        )
+    }
+
     fun unsyncedCount(): Int =
         readableDatabase.rawQuery("SELECT COUNT(*) FROM notes WHERE synced = 0", null)
             .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
@@ -167,5 +181,6 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
         description = getColumnIndexOrThrow("description").let { if (isNull(it)) null else getString(it) },
         latitude = getColumnIndexOrThrow("latitude").let { if (isNull(it)) null else getDouble(it) },
         longitude = getColumnIndexOrThrow("longitude").let { if (isNull(it)) null else getDouble(it) },
+        caption = getColumnIndexOrThrow("caption").let { if (isNull(it)) null else getString(it) },
     )
 }

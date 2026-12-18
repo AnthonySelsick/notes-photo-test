@@ -38,12 +38,13 @@ function open(dataDir) {
   // Added later: what the phone recognised in the photo, and where it was taken.
   // Older databases get the columns on start.
   const columns = new Set(db.prepare('PRAGMA table_info(notes)').all().map((c) => c.name));
-  for (const [name, type] of [['description', 'TEXT'], ['latitude', 'REAL'], ['longitude', 'REAL']]) {
+  // caption: a sentence about the photo from Azure AI Vision, written by this server.
+  for (const [name, type] of [['description', 'TEXT'], ['latitude', 'REAL'], ['longitude', 'REAL'], ['caption', 'TEXT']]) {
     if (!columns.has(name)) db.exec(`ALTER TABLE notes ADD COLUMN ${name} ${type}`);
   }
 
   const select = `
-    SELECT n.id, n.text, n.description, n.latitude, n.longitude, n.created_at, n.received_at,
+    SELECT n.id, n.text, n.description, n.caption, n.latitude, n.longitude, n.created_at, n.received_at,
       p.updated_at AS photo_version
     FROM notes n LEFT JOIN note_photos p ON p.note_id = n.id`;
   const q = {
@@ -57,9 +58,14 @@ function open(dataDir) {
         data = excluded.data, updated_at = excluded.updated_at`),
     setDescription: db.prepare('UPDATE notes SET description = ? WHERE id = ?'),
     setLocation: db.prepare('UPDATE notes SET latitude = ?, longitude = ? WHERE id = ?'),
+    clearCaption: db.prepare('UPDATE notes SET caption = NULL WHERE id = ?'),
+    setCaption: db.prepare(`UPDATE notes SET caption = ?, received_at = ? WHERE id = ?
+      AND EXISTS (SELECT 1 FROM note_photos WHERE note_id = notes.id AND updated_at = ?)`),
+    uncaptioned: db.prepare(`SELECT n.id, p.updated_at AS photo_version FROM notes n
+      JOIN note_photos p ON p.note_id = n.id WHERE n.caption IS NULL ORDER BY n.created_at DESC LIMIT ?`),
     get: db.prepare(`${select} WHERE n.id = ?`),
     list: db.prepare(`${select} ORDER BY n.created_at DESC LIMIT ?`),
-    search: db.prepare(`${select} WHERE n.text LIKE ?1 ESCAPE '\\' OR n.description LIKE ?1 ESCAPE '\\'
+    search: db.prepare(`${select} WHERE n.text LIKE ?1 ESCAPE '\\' OR n.description LIKE ?1 ESCAPE '\\' OR n.caption LIKE ?1 ESCAPE '\\'
       ORDER BY n.created_at DESC LIMIT ?2`),
     changed: db.prepare(`${select} WHERE n.received_at >= ? ORDER BY n.received_at, n.id LIMIT ?`),
     photo: db.prepare('SELECT content_type, data, updated_at FROM note_photos WHERE note_id = ?'),
@@ -82,6 +88,7 @@ function open(dataDir) {
     id: r.id,
     text: r.text,
     description: r.description ?? null,
+    caption: r.caption ?? null,
     latitude: r.latitude ?? null,
     longitude: r.longitude ?? null,
     createdAt: Number(r.created_at),
@@ -101,7 +108,10 @@ function open(dataDir) {
       db.exec('BEGIN');
       try {
         q.upsertNote.run(id, text, createdAt, now);
-        if (photo) q.upsertPhoto.run(id, photo.contentType, photo.data, now);
+        if (photo) {
+          q.upsertPhoto.run(id, photo.contentType, photo.data, now);
+          q.clearCaption.run(id); // a new photo needs a new caption
+        }
         if (description !== undefined) q.setDescription.run(description, id);
         if (location !== undefined) q.setLocation.run(location?.latitude ?? null, location?.longitude ?? null, id);
         db.exec('COMMIT');
@@ -122,6 +132,16 @@ function open(dataDir) {
     },
     async listChanged(since, limit = 500) {
       return q.changed.all(since, limit).map(toNote);
+    },
+    // Saves the caption if the note still has the photo it was made from, and marks the
+    // note as changed so phones fetch it. Returns the note, or null if the photo changed.
+    async setCaption(id, photoVersion, caption) {
+      const done = q.setCaption.run(caption, Date.now(), id, photoVersion).changes > 0;
+      return done ? toNote(q.get.get(id)) : null;
+    },
+    // Photos with no caption yet, newest first.
+    async listUncaptioned(limit = 20) {
+      return q.uncaptioned.all(limit).map((r) => ({ id: r.id, photoVersion: Number(r.photo_version) }));
     },
     async getPhoto(id) {
       const r = q.photo.get(id);

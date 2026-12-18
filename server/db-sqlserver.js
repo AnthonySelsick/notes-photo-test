@@ -36,10 +36,12 @@ IF OBJECT_ID(N'dbo.audit', N'U') IS NULL
 -- Added later: what the phone recognised in the photo, and where it was taken.
 IF COL_LENGTH(N'dbo.notes', N'description') IS NULL ALTER TABLE dbo.notes ADD description NVARCHAR(500) NULL;
 IF COL_LENGTH(N'dbo.notes', N'latitude') IS NULL ALTER TABLE dbo.notes ADD latitude FLOAT NULL;
-IF COL_LENGTH(N'dbo.notes', N'longitude') IS NULL ALTER TABLE dbo.notes ADD longitude FLOAT NULL;`;
+IF COL_LENGTH(N'dbo.notes', N'longitude') IS NULL ALTER TABLE dbo.notes ADD longitude FLOAT NULL;
+-- Added later: a sentence about the photo from Azure AI Vision, written by the server.
+IF COL_LENGTH(N'dbo.notes', N'caption') IS NULL ALTER TABLE dbo.notes ADD caption NVARCHAR(500) NULL;`;
 
 const SELECT = `
-  SELECT n.id, n.[text], n.description, n.latitude, n.longitude, n.created_at, n.received_at,
+  SELECT n.id, n.[text], n.description, n.caption, n.latitude, n.longitude, n.created_at, n.received_at,
     p.updated_at AS photo_version
   FROM dbo.notes n LEFT JOIN dbo.note_photos p ON p.note_id = n.id`;
 
@@ -47,6 +49,7 @@ const toNote = (r) => r && ({
   id: r.id,
   text: r.text,
   description: r.description ?? null,
+  caption: r.caption ?? null,
   latitude: r.latitude ?? null,
   longitude: r.longitude ?? null,
   // BIGINT columns come back as strings.
@@ -108,6 +111,7 @@ function open(connectionString) {
             IF @@ROWCOUNT = 0
               INSERT dbo.note_photos (note_id, content_type, data, updated_at)
               VALUES (@id, @contentType, @data, @now);
+            UPDATE dbo.notes SET caption = NULL WHERE id = @id; -- a new photo needs a new caption
           END
           IF @setDescription = 1 UPDATE dbo.notes SET description = @description WHERE id = @id;
           IF @setLocation = 1 UPDATE dbo.notes SET latitude = @latitude, longitude = @longitude WHERE id = @id;
@@ -131,7 +135,7 @@ function open(connectionString) {
       // [ is a wildcard in SQL Server's LIKE as well as % and _.
       r.input('pattern', sql.NVarChar(sql.MAX), `%${text.replace(/[\\%_[]/g, (c) => '\\' + c)}%`);
       const result = await r.query(
-        `${SELECT.replace('SELECT', 'SELECT TOP (@limit)')} WHERE (n.[text] LIKE @pattern ESCAPE '\\' OR n.description LIKE @pattern ESCAPE '\\') ORDER BY n.created_at DESC`
+        `${SELECT.replace('SELECT', 'SELECT TOP (@limit)')} WHERE (n.[text] LIKE @pattern ESCAPE '\\' OR n.description LIKE @pattern ESCAPE '\\' OR n.caption LIKE @pattern ESCAPE '\\') ORDER BY n.created_at DESC`
       );
       return result.recordset.map(toNote);
     },
@@ -142,6 +146,29 @@ function open(connectionString) {
         .input('limit', sql.Int, limit)
         .query(`${SELECT.replace('SELECT', 'SELECT TOP (@limit)')} WHERE n.received_at >= @since ORDER BY n.received_at, n.id`);
       return result.recordset.map(toNote);
+    },
+    // Saves the caption if the note still has the photo it was made from, and marks the
+    // note as changed so phones fetch it. Returns the note, or null if the photo changed.
+    async setCaption(id, photoVersion, caption) {
+      const p = await pool();
+      const result = await p.request()
+        .input('id', sql.NVarChar(64), id)
+        .input('version', sql.BigInt, photoVersion)
+        .input('caption', sql.NVarChar(500), caption)
+        .input('now', sql.BigInt, Date.now())
+        .query(`UPDATE n SET caption = @caption, received_at = @now FROM dbo.notes n
+                  JOIN dbo.note_photos p ON p.note_id = n.id AND p.updated_at = @version WHERE n.id = @id;
+                SELECT @@ROWCOUNT AS changed;`);
+      if (!result.recordset[0]?.changed) return null;
+      return this.getNote(id);
+    },
+    // Photos with no caption yet, newest first.
+    async listUncaptioned(limit = 20) {
+      const p = await pool();
+      const result = await p.request().input('limit', sql.Int, limit)
+        .query(`SELECT TOP (@limit) n.id, p.updated_at AS photo_version FROM dbo.notes n
+                JOIN dbo.note_photos p ON p.note_id = n.id WHERE n.caption IS NULL ORDER BY n.created_at DESC`);
+      return result.recordset.map((r) => ({ id: r.id, photoVersion: Number(r.photo_version) }));
     },
     async getPhoto(id) {
       const p = await pool();

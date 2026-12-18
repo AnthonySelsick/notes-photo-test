@@ -332,6 +332,8 @@ main { flex: 1; width: 100%; outline: none; }
 .badge { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; text-transform: uppercase; letter-spacing: .05em; }
 .badge-new { position: absolute; top: 10px; left: 10px; background: #16a34a; color: #fff; box-shadow: 0 6px 14px -6px rgba(22, 163, 74, .9); }
 .badge-photo { background: var(--accent-soft); color: var(--accent); }
+.caption { margin: -2px 0 8px; font-size: 13px; font-style: italic; color: var(--muted); }
+.caption-lg { margin: 0; font-size: 15px; color: var(--text); }
 .labels { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 8px; }
 .label { font-size: 12px; line-height: 1.4; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
 .label.more { font-weight: 600; }

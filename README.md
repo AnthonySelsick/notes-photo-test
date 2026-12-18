@@ -95,6 +95,20 @@ If Android Studio offers to update the Gradle plugin or library versions, that's
 - On the website, the description shows as tags on each note and in the note viewer, with a **Location** row that opens the spot in Google Maps.
 - The website creates the new columns itself on start. API: `POST /api/notes` takes optional `description`, `latitude` and `longitude` (two empty values remove the location), and notes come back with them.
 
+## Full-sentence photo captions (Azure AI Vision)
+
+- When it's set up, the website asks Azure AI Vision for a sentence about each photo, like "A dog lying on the grass", and stores it in the `caption` column. Phones (0.8 and later) get it on their next sync.
+- New photos are captioned right after they arrive; photos already there are worked through in the background, about 17 a minute to stay inside the free tier.
+- The caption shows on the website under the note and in the viewer, and in the app under the note and on the photo. Both search it.
+- It's off until two settings are added to the web app: `VISION_ENDPOINT` and `VISION_KEY`. The About page shows **Photo captions: On** once it works.
+- Captions only work in some Azure regions (West Europe, North Europe, France Central, East US, West US, Southeast Asia, East Asia, Korea Central), not South Africa North.
+- Microsoft is retiring Azure AI Vision image analysis on 25 September 2028. The code for it is all in `server/vision.js`, so it can be swapped for another service then.
+
+Set it up:
+1. In the Azure portal, **Create a resource**, search for **Computer Vision**, and create it in the same resource group as the web app, region **West Europe**, pricing tier **Free F0** (5,000 photos a month).
+2. Open the new resource, then **Keys and Endpoint**. Copy the **Endpoint** and **KEY 1**.
+3. Open the web app, then **Settings > Environment variables**, and add `VISION_ENDPOINT` (the endpoint) and `VISION_KEY` (the key). **Apply** and confirm; the site restarts.
+
 ## Audit log
 
 - The website keeps an `audit` table (created by itself on start, like the others) with one row for every note added or changed, from a phone or the website, and every sign-in, failed sign-in and sign-out on the website.
@@ -168,6 +182,7 @@ server/
   server.js        starts the server and reads the settings
   live.js          live updates for open apps and browsers
   push.js          Firebase push, on when the Firebase settings are there
+  vision.js        photo captions with Azure AI Vision, on when the Vision settings are there
   app.js           API: GET /api/notes?q=, GET /api/notes?since=, GET /api/events (live), GET /api/notes/:id, POST /api/notes, GET /api/audit, GET /photos/:id, access key
   db.js            picks Azure SQL or SQLite
   db-sqlserver.js  Azure SQL / SQL Server tables and queries

@@ -129,7 +129,13 @@ function mapUrl(n) {
 
 const initial = (n) => (n.text.trim()[0] || '•').toUpperCase();
 const tone = (id) => 'v' + ([...id].reduce((a, c) => a + c.charCodeAt(0), 0) % 4);
-const title = (n) => n.text.trim() || n.description || 'Photo';
+const title = (n) => n.text.trim() || n.caption || n.description || 'Photo';
+// The words to show for a note: its own text, or else what's in its photo.
+const shownText = (n, empty) => n.text || n.caption || empty;
+// A sentence about the photo from Azure AI Vision, under the note's own words.
+function captionLine(n, cls) {
+  return n.text && n.caption ? h('p', { class: 'caption ' + (cls || '') }, highlighted(n.caption, state.query)) : null;
+}
 
 function toast(message, action) {
   const el = h('div', { class: 'toast', role: 'status' },
@@ -497,7 +503,8 @@ function noteCard(n, list) {
     state.fresh.has(n.id) && h('span', { class: 'badge badge-new', text: 'New' }),
     media,
     h('div', { class: 'card-body' },
-      h('p', { class: 'card-text' }, highlighted(n.text || 'Photo', state.query)),
+      h('p', { class: 'card-text' }, highlighted(shownText(n, 'Photo'), state.query)),
+      captionLine(n),
       photoLabels(n, 4),
       h('div', { class: 'card-meta' }, icon('clock', 14), ago(n.createdAt), n.photoUrl && h('span', { class: 'badge badge-photo', text: 'Photo' }),
         hasPlace(n) && h('span', { class: 'meta-place', title: 'Has a GPS location' }, icon('pin', 14)))));
@@ -509,7 +516,8 @@ function noteRow(n, list) {
       ? h('span', { class: 'thumb' }, h('img', { src: n.photoUrl, alt: '', loading: 'lazy' }))
       : h('span', { class: 'thumb text-only', text: initial(n) }),
     h('span', { class: 'row-main' },
-      h('p', {}, highlighted(n.text || 'Photo', state.query)),
+      h('p', {}, highlighted(shownText(n, 'Photo'), state.query)),
+      captionLine(n),
       photoLabels(n, 3),
       h('small', { text: fmtDateTime.format(new Date(n.createdAt)) })),
     state.fresh.has(n.id) && h('span', { class: 'badge', style: 'background:#16a34a;color:#fff', text: 'New' }),
@@ -542,7 +550,7 @@ function photosPage() {
   } else {
     content = h('div', { class: 'gallery' }, list.map((n) =>
       h('button', { type: 'button', onclick: () => openNote(n, list), 'aria-label': 'Open photo: ' + title(n).slice(0, 80) },
-        h('img', { src: n.photoUrl, alt: (n.text || n.description || '').slice(0, 120), loading: 'lazy' }),
+        h('img', { src: n.photoUrl, alt: (n.text || n.caption || n.description || '').slice(0, 120), loading: 'lazy' }),
         h('span', { class: 'cap' }, h('b', { text: title(n).slice(0, 60) }), h('br'), ago(n.createdAt)))));
   }
   return h('div', { class: 'page container' },
@@ -924,7 +932,9 @@ function aboutPage() {
           row('Website', hl ? (hl.ok ? 'Running' : 'Database waking up') : 'Checking…', hl?.ok ? 'ok' : 'warn'),
           row('Database', hl?.database || '…'),
           row('Live updates', state.live ? 'Connected' : state.authed ? 'Reconnecting' : 'After sign in', state.live ? 'ok' : ''),
-          row('Phone push', hl ? (hl.push ? 'On' : 'Off (Firebase not set up)') : '…', hl?.push ? 'ok' : ''),
+          row('Photo captions', hl ? ({ on: 'On (Azure AI Vision)', error: 'Stopped: check the Vision settings' }[hl.photoCaptions] || 'Off (Azure AI Vision not set up)') : '…',
+          hl?.photoCaptions === 'on' ? 'ok' : hl?.photoCaptions === 'error' ? 'warn' : ''),
+        row('Phone push', hl ? (hl.push ? 'On' : 'Off (Firebase not set up)') : '…', hl?.push ? 'ok' : ''),
           row('Notes', state.loaded ? String(state.notes.length) : '…')))));
 }
 
@@ -991,7 +1001,7 @@ function drawViewer() {
   const nav = (dir) => { viewing.index = (index + dir + list.length) % list.length; drawViewer(); };
   const many = list.length > 1;
   viewer.replaceChildren(h('div', { class: 'viewer' + (n.photoUrl ? '' : ' no-photo') },
-    n.photoUrl && h('div', { class: 'viewer-media' }, h('img', { src: n.photoUrl, alt: (n.text || n.description || '').slice(0, 120) })),
+    n.photoUrl && h('div', { class: 'viewer-media' }, h('img', { src: n.photoUrl, alt: (n.text || n.caption || n.description || '').slice(0, 120) })),
     h('div', { class: 'viewer-side' },
       h('div', { class: 'viewer-top' },
         many && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Previous note', onclick: () => nav(-1) }, icon('left')),
@@ -1003,7 +1013,8 @@ function drawViewer() {
       h('p', { class: 'viewer-text' }, highlighted(n.text || 'Photo without text', state.query)),
       n.photoUrl && h('div', { class: 'viewer-labels' },
         h('span', { class: 'muted' }, icon('tag', 15), 'In the photo'),
-        photoLabels(n) || h('span', { class: 'muted', text: n.description === '' ? 'Nothing recognised' : 'Not looked at yet. The phone app does this on its next sync.' })),
+        n.caption && h('p', { class: 'caption caption-lg' }, highlighted(n.caption, state.query)),
+        photoLabels(n) || (!n.caption && h('span', { class: 'muted', text: n.description === '' ? 'Nothing recognised' : 'Not looked at yet. The phone app does this on its next sync.' }))),
       h('dl', { class: 'viewer-meta' },
         h('div', {}, h('dt', { text: 'Written' }), h('dd', { text: fmtDateTime.format(new Date(n.createdAt)) })),
         h('div', {}, h('dt', { text: 'Last synced' }), h('dd', { text: n.receivedAt ? ago(n.receivedAt) : '–' })),

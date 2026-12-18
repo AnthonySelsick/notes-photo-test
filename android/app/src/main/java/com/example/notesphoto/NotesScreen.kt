@@ -95,15 +95,17 @@ private fun NoteRow(note: Note, onClick: () -> Unit) {
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    note.text.ifBlank { note.description?.takeIf { it.isNotBlank() } ?: "(photo only)" },
+                    note.text.ifBlank { note.caption?.takeIf { it.isNotBlank() } ?: note.description?.takeIf { it.isNotBlank() } ?: "(photo only)" },
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyLarge,
                 )
-                // What's in the photo, under the note's own words.
-                if (note.text.isNotBlank() && !note.description.isNullOrBlank()) {
+                // What's in the photo, under the note's own words: the website's sentence, or the labels.
+                val about = (note.caption?.takeIf { it.isNotBlank() } ?: note.description?.takeIf { it.isNotBlank() })
+                    ?.takeIf { note.text.isNotBlank() }
+                if (about != null) {
                     Text(
-                        note.description,
+                        about,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall,

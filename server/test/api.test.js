@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createApp } = require('../app');
+const { createCaptioner, visionSettings } = require('../vision');
+const http = require('node:http');
 
 const sqlConnectionString = process.env.TEST_SQL_CONNECTION_STRING || '';
 const JPEG = Buffer.from(
@@ -26,6 +28,8 @@ async function start(options) {
     base: `http://127.0.0.1:${server.address().port}`,
     app,
     async stop() {
+      app.locals.captioner.stop();
+      await app.locals.captioner.idle();
       app.locals.live.close();
       server.close();
       await app.locals.db.close();
@@ -371,5 +375,137 @@ describe('photo description and GPS location', () => {
       const res = await post({ id: 'geo-note-0003', text: 'x', createdAt: 7, ...bad });
       assert.equal(res.status, 400, JSON.stringify(bad));
     }
+  });
+});
+
+describe('photo captions with Azure AI Vision', () => {
+  let s;
+  const seen = [];
+  let fail = null;
+  before(async () => {
+    s = await start({
+      vision: {
+        spacingMs: 0,
+        analyze: async (photo) => {
+          seen.push(photo.data.length);
+          if (fail) { const e = fail; fail = null; throw e; }
+          return photo.contentType === 'image/png' ? 'A building at night' : 'A dog lying on the grass';
+        },
+      },
+    });
+  });
+  after(async () => { await s.stop(); });
+  const post = (fields, photo, type) => fetch(`${s.base}/api/notes`, { method: 'POST', body: form(fields, photo, type) });
+  const get = async (id) => (await fetch(`${s.base}/api/notes/${id}`)).json();
+  const idle = () => s.app.locals.captioner.idle();
+
+  test('captions a new photo, keeps it for an unchanged photo, and redoes it for a new one', async () => {
+    const health = await (await fetch(`${s.base}/api/health`)).json();
+    assert.equal(health.photoCaptions, 'on');
+
+    const id = 'cap-note-0001';
+    let n = await (await post({ id, text: 'Walk', createdAt: 10 }, JPEG)).json();
+    assert.equal(n.caption, null);
+    await idle();
+    n = await get(id);
+    assert.equal(n.caption, 'A dog lying on the grass');
+    const captionedAt = n.receivedAt;
+
+    // Phones fetch it: the caption counts as a change.
+    const changed = await (await fetch(`${s.base}/api/notes?since=${captionedAt}`)).json();
+    assert.equal(changed.find((x) => x.id === id)?.caption, 'A dog lying on the grass');
+
+    // The phone resends the same photo with an edit: no new caption call.
+    const calls = seen.length;
+    n = await (await post({ id, text: 'Walk in the park', createdAt: 10 }, JPEG)).json();
+    await idle();
+    assert.equal(seen.length, calls);
+    assert.equal(n.caption, 'A dog lying on the grass');
+
+    // A different photo clears the old caption and gets a new one.
+    n = await (await post({ id, text: 'Walk in the park', createdAt: 10 }, PNG, 'image/png')).json();
+    assert.equal(n.caption, null);
+    await idle();
+    assert.equal((await get(id)).caption, 'A building at night');
+
+    const found = await (await fetch(`${s.base}/api/notes?q=building`)).json();
+    assert.deepEqual(found.map((x) => x.id), [id]);
+  });
+
+  test('a failed caption is tried again by the background check', async () => {
+    const id = 'cap-note-0002';
+    fail = new Error('Azure AI Vision had a problem (error 500).');
+    await post({ id, text: '', createdAt: 11 }, JPEG);
+    await idle();
+    assert.equal((await get(id)).caption, null);
+    await s.app.locals.captioner.sweep();
+    await idle();
+    assert.equal((await get(id)).caption, 'A dog lying on the grass');
+  });
+});
+
+describe('Azure AI Vision calls', () => {
+  let server;
+  let reply;
+  const requests = [];
+  before(async () => {
+    server = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        requests.push({ url: req.url, key: req.headers['ocp-apim-subscription-key'], type: req.headers['content-type'], size: Buffer.concat(chunks).length });
+        const [status, body] = reply;
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(body));
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  });
+  after(() => server.close());
+
+  function captioner(saved) {
+    const notes = new Map([['n1', { version: 7 }]]);
+    const db = {
+      getPhoto: async () => ({ contentType: 'image/jpeg', data: JPEG, version: 7 }),
+      setCaption: async (id, version, caption) => { saved.push({ id, version, caption }); return notes.get(id) && { id, caption }; },
+      listUncaptioned: async () => [],
+    };
+    const quiet = { error() {} };
+    return createCaptioner({ settings: { endpoint: `http://127.0.0.1:${server.address().port}`, key: 'k1' }, db, spacingMs: 0, sweepMs: 1e9, log: quiet });
+  }
+
+  test('sends the photo and saves the caption as a sentence', async () => {
+    reply = [200, { captionResult: { text: 'a dog lying on the grass', confidence: 0.8 } }];
+    const saved = [];
+    const c = captioner(saved);
+    c.queue('n1', 7);
+    await c.idle();
+    c.stop();
+    assert.deepEqual(saved, [{ id: 'n1', version: 7, caption: 'A dog lying on the grass' }]);
+    const r = requests.at(-1);
+    assert.match(r.url, /^\/computervision\/imageanalysis:analyze\?api-version=2023-10-01&features=caption&gender-neutral-caption=true$/);
+    assert.equal(r.key, 'k1');
+    assert.equal(r.type, 'application/octet-stream');
+    assert.equal(r.size, JPEG.length);
+  });
+
+  test('a wrong key stops captions and says why', async () => {
+    reply = [401, { error: { code: '401', message: 'Access denied due to invalid subscription key.' } }];
+    const saved = [];
+    const c = captioner(saved);
+    c.queue('n1', 7);
+    await c.idle();
+    c.stop();
+    assert.equal(saved.length, 0);
+    assert.equal(c.status.state, 'error');
+    assert.match(c.status.message, /VISION_KEY/);
+  });
+
+  test('settings need both values and an https address', () => {
+    assert.equal(visionSettings({}), null);
+    assert.throws(() => visionSettings({ VISION_KEY: 'x' }), /both/);
+    assert.throws(() => visionSettings({ VISION_ENDPOINT: 'http://x.example', VISION_KEY: 'x' }), /https/);
+    assert.deepEqual(visionSettings({ VISION_ENDPOINT: 'https://v.cognitiveservices.azure.com/', VISION_KEY: ' k ' }),
+      { endpoint: 'https://v.cognitiveservices.azure.com', key: 'k' });
   });
 });

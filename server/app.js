@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const { openDb } = require('./db');
 const { createLive } = require('./live');
 const { createPush } = require('./push');
+const { createCaptioner } = require('./vision');
 
 const ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
 const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -58,11 +59,19 @@ const snippet = (text) => (text || '').replace(/\s+/g, ' ').trim().slice(0, 120)
  * accessKey: when set, the phone must send it (X-Access-Key header) and the website
  *   asks for it once per browser. Leave unset only on your own computer.
  * push: from createPush(); sends a Firebase push when a note is saved. Off when not given.
+ * vision: { settings } from visionSettings() turns on photo captions with Azure AI Vision.
+ *   Off when not given. Tests pass { analyze } in place of the Azure call.
  */
-function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
+function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
   const db = openDb({ dataDir, sqlConnectionString });
   const live = createLive();
   push = push || createPush(null);
+  // A caption is a change to the note, so open apps and phones hear about it like any other.
+  const captioner = createCaptioner({
+    ...(vision || {}),
+    db,
+    onCaption: (note) => { live.noteSaved(note); push.noteSaved(note); },
+  });
   const cookieValue = accessKey ? sha256('website:' + accessKey) : null;
 
   const upload = multer({
@@ -89,6 +98,8 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
     text: n.text,
     // What the phone recognised in the photo, like "Dog, Grass, Pet", and where it was taken.
     description: n.description ?? null,
+    // A sentence about the photo from Azure AI Vision, when that's set up.
+    caption: n.caption ?? null,
     latitude: n.latitude ?? null,
     longitude: n.longitude ?? null,
     createdAt: n.createdAt,
@@ -100,7 +111,8 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
   app.get('/api/health', wrap(async (_req, res) => {
     try {
       await db.check();
-      res.json({ ok: true, database: db.kind, accessKeyRequired: Boolean(accessKey), push: push.enabled });
+      res.json({ ok: true, database: db.kind, accessKeyRequired: Boolean(accessKey), push: push.enabled,
+        photoCaptions: captioner.status.state });
     } catch {
       res.status(503).json({ ok: false, database: db.kind, error: 'The database is not reachable yet.' });
     }
@@ -208,6 +220,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
     res.status(before ? 200 : 201).json(toJson(saved));
     live.noteSaved(saved);
     push.noteSaved(saved);
+    if (saved.photoVersion && saved.caption == null) captioner.queue(id, saved.photoVersion);
 
     // A note sent again unchanged (a retry) isn't logged.
     const summary = snippet(text) || (saved.description ? 'Photo: ' + snippet(saved.description) : null);
@@ -264,6 +277,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push }) {
   app.locals.db = db;
   app.locals.live = live;
   app.locals.push = push;
+  app.locals.captioner = captioner;
   return app;
 }
 

@@ -50,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
@@ -199,6 +200,8 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
             description = if (hasPhoto) description?.trim()?.replace(Regex("\\s+"), " ")?.take(500) else null,
             latitude = if (hasPhoto) latitude else null,
             longitude = if (hasPhoto) longitude else null,
+            // The website's sentence is about the saved photo; a new photo gets a new one.
+            caption = if (photoPath == original?.photoPath) original?.caption else null,
         )
         busy = true
         scope.launch {
@@ -261,6 +264,7 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
             }
             if (shown != null) {
                 PhotoDetails(
+                    caption = original?.caption?.takeIf { shown == original?.photoPath && it.isNotBlank() },
                     description = description,
                     recognising = recognising,
                     onDescription = { description = it },
@@ -321,6 +325,7 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
 /** What's in the photo, which can be corrected, and where it was taken. */
 @Composable
 private fun PhotoDetails(
+    caption: String?,
     description: String?,
     recognising: Boolean,
     onDescription: (String) -> Unit,
@@ -332,6 +337,9 @@ private fun PhotoDetails(
     onOpenMap: (Double, Double) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (caption != null) {
+            Text(caption, style = MaterialTheme.typography.bodyLarge, fontStyle = FontStyle.Italic)
+        }
         when {
             recognising -> Text("Looking at the photo…", style = MaterialTheme.typography.bodyMedium)
             description == null -> Row(verticalAlignment = Alignment.CenterVertically) {
