@@ -429,8 +429,36 @@ dialog#viewer[open] { animation: pop .2s ease; }
 dialog::backdrop { background: rgba(8, 12, 28, .65); backdrop-filter: blur(6px); }
 .viewer { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); max-height: calc(100vh - 32px); }
 .viewer.no-photo { grid-template-columns: 1fr; max-width: 640px; }
-.viewer-media { background: #05070f; display: grid; place-items: center; min-height: 360px; }
-.viewer-media img { max-height: calc(100vh - 32px); width: 100%; object-fit: contain; }
+.viewer-media { background: #05070f; display: grid; place-items: center; min-height: 360px; position: relative; }
+/* The frame is exactly the photo's size, so boxes in percent land on the right spot. */
+.photo-frame { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
+.viewer-media .photo-frame img { display: block; max-width: 100%; max-height: calc(100vh - 32px); width: auto; height: auto; }
+.vbox-layer { position: absolute; inset: 0; pointer-events: none; }
+.vbox-layer.hidden { display: none; }
+.vbox { position: absolute; border: 2px solid; border-radius: 4px; box-sizing: border-box; pointer-events: none; }
+.vbox em { position: absolute; left: -2px; top: -2px; transform: translateY(-100%); font: 600 11px/1.4 var(--font);
+  font-style: normal; padding: 1px 6px; border-radius: 4px 4px 4px 0; color: #fff; white-space: nowrap; }
+.vbox-object { border-color: #38bdf8; background: rgba(56, 189, 248, .08); }
+.vbox-object em { background: #0284c7; }
+.vbox-person { border-color: #f472b6; background: rgba(244, 114, 182, .08); }
+.vbox-person em { background: #db2777; }
+.vbox-text { border-color: #fbbf24; border-width: 1.5px; background: rgba(251, 191, 36, .12); }
+.vbox-focus { border-color: #fff; box-shadow: 0 0 0 9999px rgba(5, 7, 15, .55); }
+.vbox-focus[hidden] { display: none; }
+.vbox-toggle { position: absolute; right: 12px; bottom: 12px; background: rgba(5, 7, 15, .7); color: #fff; border: 1px solid rgba(255, 255, 255, .25); backdrop-filter: blur(4px); }
+.vbox-toggle[aria-pressed="true"] { background: rgba(129, 140, 248, .85); }
+.vision-facts { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 14px; color: var(--text-2); }
+.vision-facts .fact { display: inline-flex; align-items: center; gap: 6px; }
+.photo-text { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }
+.photo-text-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.photo-text-head .muted, .vision-details > .muted { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.photo-text p { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+.vision-details ul { margin: 6px 0 0; padding-left: 18px; font-size: 14px; color: var(--text-2); }
+.vision-details li { padding: 2px 0; border-radius: 6px; cursor: default; }
+.vision-details li:hover, .vision-details li:focus { color: var(--accent); outline: none; }
+.photo-text-hit { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.photo-text-hit svg { flex: none; margin-top: 2px; }
+.meta-vision { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-size: 12.5px; }
 .viewer-side { display: flex; flex-direction: column; padding: 22px 24px; overflow: auto; }
 .viewer-top { display: flex; align-items: center; gap: 6px; margin-bottom: 14px; }
 .viewer-top .grow { flex: 1; }
@@ -546,7 +574,7 @@ dialog::backdrop { background: rgba(8, 12, 28, .65); backdrop-filter: blur(6px);
   .about-grid { grid-template-columns: 1fr; }
   .viewer { grid-template-columns: 1fr; overflow: auto; }
   .viewer-media { min-height: 0; }
-  .viewer-media img { max-height: 60vh; }
+  .viewer-media .photo-frame img { max-height: 60vh; }
 }
 @media (max-width: 760px) {
   .audit-table thead { display: none; }

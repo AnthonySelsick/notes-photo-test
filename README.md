@@ -95,17 +95,26 @@ If Android Studio offers to update the Gradle plugin or library versions, that's
 - On the website, the description shows as tags on each note and in the note viewer, with a **Location** row that opens the spot in Google Maps.
 - The website creates the new columns itself on start. API: `POST /api/notes` takes optional `description`, `latitude` and `longitude` (two empty values remove the location), and notes come back with them.
 
-## Full-sentence photo captions (Azure AI Vision)
+## Photo analysis (Azure AI Vision)
 
-- When it's set up, the website asks Azure AI Vision for a sentence about each photo, like "A dog lying on the grass", and stores it in the `caption` column. Phones (0.8 and later) get it on their next sync.
-- New photos are captioned right after they arrive; photos already there are worked through in the background, about 17 a minute to stay inside the free tier.
-- The caption shows on the website under the note and in the viewer, and in the app under the note and on the photo. Both search it.
-- It's off until two settings are added to the web app: `VISION_ENDPOINT` and `VISION_KEY`. The About page shows **Photo captions: On** once it works.
-- Captions only work in some Azure regions (West Europe, North Europe, France Central, East US, West US, Southeast Asia, East Asia, Korea Central), not South Africa North.
+When it's set up, the website sends each photo to Azure AI Vision once and keeps what it finds. Phones (0.8 and later) get the caption, and 0.9 and later also get the text and counts, on their next sync.
+
+- **Caption:** a sentence about the photo, like "A dog lying on the grass" (`caption` column).
+- **Text in the photo:** printed and handwritten text, read with OCR (`photo_text` column). The website and the app both search it.
+- **Objects:** things in the photo with where they are, like "dog" and "car ×2".
+- **People:** how many people, with where each one is.
+- **Details:** short sentences about parts of the photo (dense captions), each with where it is.
+- **Smart crop:** the most important part of the photo, used to frame the thumbnails on the website.
+
+Everything other than the caption and text is kept as JSON in the `vision` column, with positions as fractions of the photo's size. The website's viewer lists it all under **In the photo**, and **Show boxes** draws the objects, people and text over the photo; pointing at a detail highlights its part of the photo. All columns are added by the server itself on start.
+
+- Azure counts each of the 6 features as one transaction, so each photo uses 6 of the free tier's 5,000 a month (about 830 photos a month), and the calls are spaced about 19 seconds apart to stay under its 20 a minute. New photos are analysed right after they arrive; photos already there are worked through in the background.
+- It's off until two settings are added to the web app: `VISION_ENDPOINT` and `VISION_KEY`. The About page shows **Photo analysis: On** once it works.
+- Captions and details only work in some Azure regions (West Europe, North Europe, France Central, East US, West US, Southeast Asia, East Asia, Korea Central), not South Africa North. West Europe offers all six. If a region turns one down, the server leaves that one out, carries on with the rest, and the About page says which.
 - Microsoft is retiring Azure AI Vision image analysis on 25 September 2028. The code for it is all in `server/vision.js`, so it can be swapped for another service then.
 
 Set it up:
-1. In the Azure portal, **Create a resource**, search for **Computer Vision**, and create it in the same resource group as the web app, region **West Europe**, pricing tier **Free F0** (5,000 photos a month).
+1. In the Azure portal, **Create a resource**, search for **Computer Vision**, and create it in the same resource group as the web app, region **West Europe**, pricing tier **Free F0** (5,000 transactions a month, about 830 photos).
 2. Open the new resource, then **Keys and Endpoint**. Copy the **Endpoint** and **KEY 1**.
 3. Open the web app, then **Settings > Environment variables**, and add `VISION_ENDPOINT` (the endpoint) and `VISION_KEY` (the key). **Apply** and confirm; the site restarts.
 

@@ -53,6 +53,10 @@ const ICONS = {
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
   pin: 'M12 21s-6.5-6.1-6.5-11.2a6.5 6.5 0 0 1 13 0C18.5 14.9 12 21 12 21zM12 12.3a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
   tag: 'M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9zM7.5 7.5h.01',
+  user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
+  text: 'M4 7V5h16v2M12 5v14M9 19h6',
+  box: 'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4',
+  eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
 };
 function icon(name, size) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -135,6 +139,42 @@ const shownText = (n, empty) => n.text || n.caption || empty;
 // A sentence about the photo from Azure AI Vision, under the note's own words.
 function captionLine(n, cls) {
   return n.text && n.caption ? h('p', { class: 'caption ' + (cls || '') }, highlighted(n.caption, state.query)) : null;
+}
+
+// What Azure AI Vision found in the photo (null until it has looked).
+const vis = (n) => n.vision || null;
+const peopleCount = (n) => vis(n)?.people?.length || 0;
+// Things in the photo with how many of each: "dog ×2, car".
+function objectCounts(n) {
+  const counts = new Map();
+  for (const o of vis(n)?.objects || []) counts.set(o.name, (counts.get(o.name) || 0) + 1);
+  return [...counts].map(([name, count]) => (count > 1 ? `${name} ×${count}` : name));
+}
+// Frames a thumbnail on the most important part of the photo.
+function cropStyle(n) {
+  const c = vis(n)?.crop;
+  if (!c) return null;
+  const pct = (v) => Math.round(Math.min(1, Math.max(0, v)) * 1000) / 10 + '%';
+  return `object-position: ${pct(c.x + c.w / 2)} ${pct(c.y + c.h / 2)}`;
+}
+// When a search matched text in the photo, shows the words around the match.
+function photoTextLine(n) {
+  const q = state.query.trim().toLowerCase();
+  const text = (n.photoText || '').replace(/\s+/g, ' ');
+  if (!q || !text) return null;
+  const at = text.toLowerCase().indexOf(q);
+  if (at === -1) return null;
+  const start = Math.max(0, at - 30);
+  const end = Math.min(text.length, at + q.length + 40);
+  const part = (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
+  return h('p', { class: 'photo-text-hit' }, icon('text', 14), h('span', {}, highlighted(part, state.query)));
+}
+function visionBadges(n) {
+  const people = peopleCount(n);
+  return [
+    people > 0 && h('span', { class: 'meta-vision', title: `${people} ${people === 1 ? 'person' : 'people'} in the photo` }, icon('user', 14), String(people)),
+    n.photoText && h('span', { class: 'meta-vision', title: 'Has text in the photo' }, icon('text', 14)),
+  ];
 }
 
 function toast(message, action) {
@@ -497,7 +537,7 @@ function groupBy(list) {
 
 function noteCard(n, list) {
   const media = n.photoUrl
-    ? h('div', { class: 'card-media' }, h('img', { src: n.photoUrl, alt: '', loading: 'lazy' }))
+    ? h('div', { class: 'card-media' }, h('img', { src: n.photoUrl, alt: '', loading: 'lazy', style: cropStyle(n) }))
     : h('div', { class: 'card-media text-only ' + tone(n.id), text: initial(n) });
   return h('button', { class: 'card' + (state.fresh.has(n.id) ? ' fresh' : ''), type: 'button', onclick: () => openNote(n, list), 'aria-label': 'Open note: ' + title(n).slice(0, 80) },
     state.fresh.has(n.id) && h('span', { class: 'badge badge-new', text: 'New' }),
@@ -505,19 +545,22 @@ function noteCard(n, list) {
     h('div', { class: 'card-body' },
       h('p', { class: 'card-text' }, highlighted(shownText(n, 'Photo'), state.query)),
       captionLine(n),
+      photoTextLine(n),
       photoLabels(n, 4),
       h('div', { class: 'card-meta' }, icon('clock', 14), ago(n.createdAt), n.photoUrl && h('span', { class: 'badge badge-photo', text: 'Photo' }),
+        visionBadges(n),
         hasPlace(n) && h('span', { class: 'meta-place', title: 'Has a GPS location' }, icon('pin', 14)))));
 }
 
 function noteRow(n, list) {
   return h('button', { class: 'row', type: 'button', onclick: () => openNote(n, list) },
     n.photoUrl
-      ? h('span', { class: 'thumb' }, h('img', { src: n.photoUrl, alt: '', loading: 'lazy' }))
+      ? h('span', { class: 'thumb' }, h('img', { src: n.photoUrl, alt: '', loading: 'lazy', style: cropStyle(n) }))
       : h('span', { class: 'thumb text-only', text: initial(n) }),
     h('span', { class: 'row-main' },
       h('p', {}, highlighted(shownText(n, 'Photo'), state.query)),
       captionLine(n),
+      photoTextLine(n),
       photoLabels(n, 3),
       h('small', { text: fmtDateTime.format(new Date(n.createdAt)) })),
     state.fresh.has(n.id) && h('span', { class: 'badge', style: 'background:#16a34a;color:#fff', text: 'New' }),
@@ -550,7 +593,7 @@ function photosPage() {
   } else {
     content = h('div', { class: 'gallery' }, list.map((n) =>
       h('button', { type: 'button', onclick: () => openNote(n, list), 'aria-label': 'Open photo: ' + title(n).slice(0, 80) },
-        h('img', { src: n.photoUrl, alt: (n.text || n.caption || n.description || '').slice(0, 120), loading: 'lazy' }),
+        h('img', { src: n.photoUrl, alt: (n.text || n.caption || n.description || '').slice(0, 120), loading: 'lazy', style: cropStyle(n) }),
         h('span', { class: 'cap' }, h('b', { text: title(n).slice(0, 60) }), h('br'), ago(n.createdAt)))));
   }
   return h('div', { class: 'page container' },
@@ -932,10 +975,18 @@ function aboutPage() {
           row('Website', hl ? (hl.ok ? 'Running' : 'Database waking up') : 'Checking…', hl?.ok ? 'ok' : 'warn'),
           row('Database', hl?.database || '…'),
           row('Live updates', state.live ? 'Connected' : state.authed ? 'Reconnecting' : 'After sign in', state.live ? 'ok' : ''),
-          row('Photo captions', hl ? ({ on: 'On (Azure AI Vision)', error: 'Stopped: check the Vision settings' }[hl.photoCaptions] || 'Off (Azure AI Vision not set up)') : '…',
-          hl?.photoCaptions === 'on' ? 'ok' : hl?.photoCaptions === 'error' ? 'warn' : ''),
+          row('Photo analysis', hl ? photoAnalysisStatus(hl) : '…',
+            hl?.photoCaptions === 'on' ? 'ok' : hl?.photoCaptions === 'error' ? 'warn' : ''),
         row('Phone push', hl ? (hl.push ? 'On' : 'Off (Firebase not set up)') : '…', hl?.push ? 'ok' : ''),
           row('Notes', state.loaded ? String(state.notes.length) : '…')))));
+}
+
+const FEATURE_NAMES = { caption: 'captions', denseCaptions: 'details', read: 'text', objects: 'objects', people: 'people', smartCrops: 'smart crop' };
+function photoAnalysisStatus(hl) {
+  if (hl.photoCaptions === 'error') return 'Stopped: check the Vision settings';
+  if (hl.photoCaptions !== 'on') return 'Off (Azure AI Vision not set up)';
+  const missing = (hl.photoFeaturesUnavailable || []).map((f) => FEATURE_NAMES[f] || f);
+  return 'On (Azure AI Vision)' + (missing.length ? `, without ${missing.join(', ')} in this region` : '');
 }
 
 // ---------------------------------------------------------------- sign in
@@ -1001,7 +1052,7 @@ function drawViewer() {
   const nav = (dir) => { viewing.index = (index + dir + list.length) % list.length; drawViewer(); };
   const many = list.length > 1;
   viewer.replaceChildren(h('div', { class: 'viewer' + (n.photoUrl ? '' : ' no-photo') },
-    n.photoUrl && h('div', { class: 'viewer-media' }, h('img', { src: n.photoUrl, alt: (n.text || n.caption || n.description || '').slice(0, 120) })),
+    n.photoUrl && viewerMedia(n),
     h('div', { class: 'viewer-side' },
       h('div', { class: 'viewer-top' },
         many && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Previous note', onclick: () => nav(-1) }, icon('left')),
@@ -1011,10 +1062,7 @@ function drawViewer() {
         n.text && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Copy the note text', onclick: () => copy(n.text) }, icon('copy')),
         h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => viewer.close() }, icon('x'))),
       h('p', { class: 'viewer-text' }, highlighted(n.text || 'Photo without text', state.query)),
-      n.photoUrl && h('div', { class: 'viewer-labels' },
-        h('span', { class: 'muted' }, icon('tag', 15), 'In the photo'),
-        n.caption && h('p', { class: 'caption caption-lg' }, highlighted(n.caption, state.query)),
-        photoLabels(n) || (!n.caption && h('span', { class: 'muted', text: n.description === '' ? 'Nothing recognised' : 'Not looked at yet. The phone app does this on its next sync.' }))),
+      n.photoUrl && inThePhoto(n),
       h('dl', { class: 'viewer-meta' },
         h('div', {}, h('dt', { text: 'Written' }), h('dd', { text: fmtDateTime.format(new Date(n.createdAt)) })),
         h('div', {}, h('dt', { text: 'Last synced' }), h('dd', { text: n.receivedAt ? ago(n.receivedAt) : '–' })),
@@ -1022,6 +1070,73 @@ function drawViewer() {
         hasPlace(n) && h('div', {}, h('dt', { text: 'Location' }),
           h('dd', {}, h('a', { href: mapUrl(n), target: '_blank', rel: 'noopener noreferrer', title: 'Open in Google Maps' }, icon('pin', 14), placeText(n))))))));
 }
+// The photo, with what Vision found drawn over it when "Show boxes" is on.
+let showBoxes = localStorage.getItem('showBoxes') === '1';
+function viewerMedia(n) {
+  const v = vis(n);
+  const pct = (x) => (Math.round(x * 10000) / 100) + '%';
+  const place = (b) => `left:${pct(b.x)};top:${pct(b.y)};width:${pct(b.w)};height:${pct(b.h)}`;
+  const boxes = [];
+  for (const o of v?.objects || []) boxes.push(h('span', { class: 'vbox vbox-object', style: place(o.box) }, h('em', { text: o.name })));
+  for (const p of v?.people || []) boxes.push(h('span', { class: 'vbox vbox-person', style: place(p.box) }, h('em', { text: 'Person' })));
+  for (const l of v?.lines || []) if (l.box) boxes.push(h('span', { class: 'vbox vbox-text', style: place(l.box), title: l.text }));
+  const focus = h('span', { class: 'vbox vbox-focus', hidden: true });
+  const overlay = h('div', { class: 'vbox-layer' + (showBoxes ? '' : ' hidden') }, boxes);
+  const frame = h('div', { class: 'photo-frame' },
+    h('img', { src: n.photoUrl, alt: (n.text || n.caption || n.description || '').slice(0, 120) }),
+    overlay, focus);
+  frame.showFocus = (b) => {
+    focus.hidden = !b;
+    if (b) focus.setAttribute('style', place(b));
+  };
+  const toggle = boxes.length && h('button', {
+    class: 'btn btn-sm vbox-toggle', type: 'button', 'aria-pressed': String(showBoxes),
+    onclick: (e) => {
+      showBoxes = !showBoxes;
+      localStorage.setItem('showBoxes', showBoxes ? '1' : '0');
+      overlay.classList.toggle('hidden', !showBoxes);
+      e.currentTarget.setAttribute('aria-pressed', String(showBoxes));
+      e.currentTarget.lastChild.textContent = showBoxes ? 'Hide boxes' : 'Show boxes';
+    },
+  }, icon('box', 16), h('span', { text: showBoxes ? 'Hide boxes' : 'Show boxes' }));
+  viewing.frame = frame;
+  return h('div', { class: 'viewer-media' }, frame, toggle);
+}
+
+// The "In the photo" part of the viewer: everything recognised in the photo.
+function inThePhoto(n) {
+  const v = vis(n);
+  const people = peopleCount(n);
+  const objects = objectCounts(n);
+  const dense = v?.dense || [];
+  const nothing = !n.caption && !n.description && !n.photoText && !people && !objects.length && !dense.length;
+  const notYet = v == null
+    ? (state.health?.photoCaptions === 'on' ? 'Azure AI Vision hasn\'t looked at this photo yet.' : n.description == null ? 'Not looked at yet. The phone app does this on its next sync.' : null)
+    : null;
+  return h('div', { class: 'viewer-labels' },
+    h('span', { class: 'muted' }, icon('tag', 15), 'In the photo'),
+    n.caption && h('p', { class: 'caption caption-lg' }, highlighted(n.caption, state.query)),
+    photoLabels(n),
+    (people > 0 || objects.length > 0) && h('div', { class: 'vision-facts' },
+      people > 0 && h('span', { class: 'fact' }, icon('user', 15), `${people} ${people === 1 ? 'person' : 'people'}`),
+      objects.length > 0 && h('span', { class: 'fact' }, icon('box', 15), objects.join(', '))),
+    n.photoText && h('div', { class: 'photo-text' },
+      h('div', { class: 'photo-text-head' },
+        h('span', { class: 'muted' }, icon('text', 15), 'Text in the photo'),
+        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => copy(n.photoText) }, icon('copy', 14), 'Copy')),
+      h('p', {}, highlighted(n.photoText, state.query))),
+    dense.length > 0 && h('div', { class: 'vision-details' },
+      h('span', { class: 'muted' }, icon('eye', 15), 'Details'),
+      h('ul', {}, dense.map((d) => h('li', {
+        tabindex: d.box ? '0' : null,
+        onmouseenter: () => viewing.frame?.showFocus(d.box),
+        onmouseleave: () => viewing.frame?.showFocus(null),
+        onfocus: () => viewing.frame?.showFocus(d.box),
+        onblur: () => viewing.frame?.showFocus(null),
+      }, highlighted(d.text, state.query))))),
+    nothing && h('span', { class: 'muted', text: notYet || 'Nothing recognised' }));
+}
+
 viewer.addEventListener('click', (e) => { if (e.target === viewer) viewer.close(); });
 viewer.addEventListener('keydown', (e) => {
   if (viewing.list.length < 2) return;

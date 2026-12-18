@@ -8,6 +8,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -131,6 +132,8 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
                             latitude = if (!o.has("latitude") || o.isNull("latitude")) null else o.getDouble("latitude"),
                             longitude = if (!o.has("longitude") || o.isNull("longitude")) null else o.getDouble("longitude"),
                             caption = if (!o.has("caption") || o.isNull("caption")) null else o.getString("caption"),
+                            photoText = if (!o.has("photoText") || o.isNull("photoText")) null else o.getString("photoText"),
+                            photoSeen = if (!o.has("vision") || o.isNull("vision")) null else seenIn(o.getJSONObject("vision")),
                         )
                         if (take(remote, url, key)) received++
                         newest = maxOf(newest, remote.receivedAt)
@@ -153,9 +156,11 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
     private fun take(remote: RemoteNote, url: HttpUrl, key: String): Boolean {
         val local = db.get(remote.id)
         if (local != null && !local.synced) {
-            // Edited here; ours goes up next send. The website's caption is still taken,
-            // since the phone never sends one.
-            if (remote.photoVersion != null && local.caption != remote.caption) db.setCaption(local.id, remote.photoVersion, remote.caption)
+            // Edited here; ours goes up next send. What the website found in the photo is still
+            // taken, since the phone never sends it.
+            if (remote.photoVersion != null && (local.caption != remote.caption || local.photoText != remote.photoText || local.photoSeen != remote.photoSeen)) {
+                db.setVision(local.id, remote.photoVersion, remote.caption, remote.photoText, remote.photoSeen)
+            }
             return false
         }
         val samePhoto = local != null && local.remotePhotoVersion == remote.photoVersion &&
@@ -163,7 +168,8 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
         // A new photo needs a new look; otherwise keep what this phone already found.
         val description = if (samePhoto) remote.description ?: local?.description else remote.description
         if (local != null && samePhoto && local.text == remote.text && local.description == description &&
-            local.latitude == remote.latitude && local.longitude == remote.longitude && local.caption == remote.caption
+            local.latitude == remote.latitude && local.longitude == remote.longitude && local.caption == remote.caption &&
+            local.photoText == remote.photoText && local.photoSeen == remote.photoSeen
         ) return false
 
         var photoPath = local?.photoPath
@@ -184,6 +190,8 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
                 description = if (photoPath == null) null else description,
                 latitude = remote.latitude, longitude = remote.longitude,
                 caption = if (photoPath == null) null else remote.caption,
+                photoText = if (photoPath == null) null else remote.photoText,
+                photoSeen = if (photoPath == null) null else remote.photoSeen,
             )
         )
         local?.photoPath?.takeIf { it != photoPath }?.let { File(it).delete() }
@@ -196,7 +204,25 @@ class SyncClient(private val db: NoteDb, private val photoDir: File) {
         val id: String, val text: String, val createdAt: Long, val receivedAt: Long,
         val photoUrl: String?, val photoVersion: Long?,
         val description: String?, val latitude: Double?, val longitude: Double?, val caption: String?,
+        val photoText: String?, val photoSeen: String?,
     )
+
+    /** "2 people · dog, car ×2" from what the website counted in the photo, or null if nothing. */
+    private fun seenIn(vision: JSONObject): String? {
+        val people = vision.optJSONArray("people")?.length() ?: 0
+        val counts = linkedMapOf<String, Int>()
+        vision.optJSONArray("objects")?.let { objects ->
+            for (i in 0 until objects.length()) {
+                val name = objects.optJSONObject(i)?.optString("name").orEmpty().trim()
+                if (name.isNotEmpty()) counts[name] = (counts[name] ?: 0) + 1
+            }
+        }
+        val parts = buildList {
+            if (people > 0) add(if (people == 1) "1 person" else "$people people")
+            if (counts.isNotEmpty()) add(counts.entries.joinToString(", ") { (name, n) -> if (n > 1) "$name ×$n" else name })
+        }
+        return parts.joinToString(" · ").ifEmpty { null }
+    }
 
     private sealed class Outcome {
         class Saved(val photoVersion: Long?) : Outcome()

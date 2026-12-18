@@ -24,7 +24,7 @@ let vision = null;
 try {
   vision = visionSettings();
 } catch (err) {
-  console.error(`${err.message} Photo captions are off until it's fixed.`);
+  console.error(`${err.message} Photo analysis is off until it's fixed.`);
 }
 const accessKey = process.env.ACCESS_KEY || '';
 const dataDir = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -39,7 +39,7 @@ const app = createApp({ dataDir, sqlConnectionString, accessKey, push: createPus
 
 app.listen(port, () => {
   console.log(sqlConnectionString ? 'Notes server running on Azure SQL.' : `Notes server running. Data is kept in ${dataDir}`);
-  console.log(vision ? 'Photo captions with Azure AI Vision are on.' : 'Photo captions are off: set VISION_ENDPOINT and VISION_KEY to turn them on.');
+  console.log(vision ? 'Photo analysis with Azure AI Vision is on.' : 'Photo analysis is off: set VISION_ENDPOINT and VISION_KEY to turn it on.');
   console.log(firebase ? 'Firebase push is on.' : 'Firebase push is off: phones get new notes instantly while the app is open, and every 15 minutes otherwise.');
   if (onAzure) return;
   console.log(`Open the website on this computer:  http://localhost:${port}`);

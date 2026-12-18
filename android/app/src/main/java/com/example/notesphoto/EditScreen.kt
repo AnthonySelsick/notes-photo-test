@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
@@ -50,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -202,6 +204,8 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
             longitude = if (hasPhoto) longitude else null,
             // The website's sentence is about the saved photo; a new photo gets a new one.
             caption = if (photoPath == original?.photoPath) original?.caption else null,
+            photoText = if (photoPath == original?.photoPath) original?.photoText else null,
+            photoSeen = if (photoPath == original?.photoPath) original?.photoSeen else null,
         )
         busy = true
         scope.launch {
@@ -265,6 +269,8 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
             if (shown != null) {
                 PhotoDetails(
                     caption = original?.caption?.takeIf { shown == original?.photoPath && it.isNotBlank() },
+                    seen = original?.photoSeen?.takeIf { shown == original?.photoPath && it.isNotBlank() },
+                    photoText = original?.photoText?.takeIf { shown == original?.photoPath && it.isNotBlank() },
                     description = description,
                     recognising = recognising,
                     onDescription = { description = it },
@@ -326,6 +332,8 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
 @Composable
 private fun PhotoDetails(
     caption: String?,
+    seen: String?,
+    photoText: String?,
     description: String?,
     recognising: Boolean,
     onDescription: (String) -> Unit,
@@ -339,6 +347,15 @@ private fun PhotoDetails(
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (caption != null) {
             Text(caption, style = MaterialTheme.typography.bodyLarge, fontStyle = FontStyle.Italic)
+        }
+        if (seen != null) {
+            Text(seen, style = MaterialTheme.typography.bodyMedium)
+        }
+        if (photoText != null) {
+            Text("Text in the photo", style = MaterialTheme.typography.labelMedium)
+            SelectionContainer {
+                Text(photoText, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+            }
         }
         when {
             recognising -> Text("Looking at the photo…", style = MaterialTheme.typography.bodyMedium)

@@ -378,7 +378,7 @@ describe('photo description and GPS location', () => {
   });
 });
 
-describe('photo captions with Azure AI Vision', () => {
+describe('photo analysis with Azure AI Vision', () => {
   let s;
   const seen = [];
   let fail = null;
@@ -389,7 +389,12 @@ describe('photo captions with Azure AI Vision', () => {
         analyze: async (photo) => {
           seen.push(photo.data.length);
           if (fail) { const e = fail; fail = null; throw e; }
-          return photo.contentType === 'image/png' ? 'A building at night' : 'A dog lying on the grass';
+          if (photo.contentType !== 'image/png') return 'A dog lying on the grass';
+          return {
+            caption: 'a building at night',
+            text: 'OPEN 24 HOURS\nMain Street',
+            details: { width: 100, height: 50, people: [{ c: 0.9, box: { x: 0.1, y: 0.1, w: 0.2, h: 0.8 } }], objects: [], dense: [], lines: [] },
+          };
         },
       },
     });
@@ -426,10 +431,22 @@ describe('photo captions with Azure AI Vision', () => {
     n = await (await post({ id, text: 'Walk in the park', createdAt: 10 }, PNG, 'image/png')).json();
     assert.equal(n.caption, null);
     await idle();
-    assert.equal((await get(id)).caption, 'A building at night');
+    n = await get(id);
+    assert.equal(n.caption, 'A building at night');
+    assert.equal(n.photoText, 'OPEN 24 HOURS\nMain Street');
+    assert.equal(n.vision.people.length, 1);
+    assert.equal(n.vision.width, 100);
 
     const found = await (await fetch(`${s.base}/api/notes?q=building`)).json();
     assert.deepEqual(found.map((x) => x.id), [id]);
+    // Text in the photo is searchable.
+    const byText = await (await fetch(`${s.base}/api/notes?q=main street`)).json();
+    assert.deepEqual(byText.map((x) => x.id), [id]);
+    // An analysed photo isn't analysed again by the background check.
+    const before = seen.length;
+    await s.app.locals.captioner.sweep();
+    await idle();
+    assert.equal(seen.length, before);
   });
 
   test('a failed caption is tried again by the background check', async () => {
@@ -454,7 +471,7 @@ describe('Azure AI Vision calls', () => {
       req.on('data', (c) => chunks.push(c));
       req.on('end', () => {
         requests.push({ url: req.url, key: req.headers['ocp-apim-subscription-key'], type: req.headers['content-type'], size: Buffer.concat(chunks).length });
-        const [status, body] = reply;
+        const [status, body] = Array.isArray(reply[0]) ? reply.shift() : reply;
         res.writeHead(status, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(body));
       });
@@ -467,29 +484,82 @@ describe('Azure AI Vision calls', () => {
     const notes = new Map([['n1', { version: 7 }]]);
     const db = {
       getPhoto: async () => ({ contentType: 'image/jpeg', data: JPEG, version: 7 }),
-      setCaption: async (id, version, caption) => { saved.push({ id, version, caption }); return notes.get(id) && { id, caption }; },
-      listUncaptioned: async () => [],
+      setVision: async (id, version, result) => { saved.push({ id, version, ...result }); return notes.get(id) && { id }; },
+      listUnanalysed: async () => [],
     };
     const quiet = { error() {} };
     return createCaptioner({ settings: { endpoint: `http://127.0.0.1:${server.address().port}`, key: 'k1' }, db, spacingMs: 0, sweepMs: 1e9, log: quiet });
   }
 
-  test('sends the photo and saves the caption as a sentence', async () => {
-    reply = [200, { captionResult: { text: 'a dog lying on the grass', confidence: 0.8 } }];
+  const AZURE_REPLY = {
+    metadata: { width: 1000, height: 500 },
+    captionResult: { text: 'a dog lying on the grass', confidence: 0.8 },
+    denseCaptionsResult: { values: [
+      { text: 'a dog lying on the grass', confidence: 0.8, boundingBox: { x: 0, y: 0, w: 1000, h: 500 } },
+      { text: 'a brown dog', confidence: 0.75, boundingBox: { x: 100, y: 100, w: 300, h: 200 } },
+      { text: 'blurry thing', confidence: 0.2, boundingBox: { x: 0, y: 0, w: 10, h: 10 } },
+    ] },
+    readResult: { blocks: [{ lines: [
+      { text: 'NO DOGS', boundingPolygon: [{ x: 600, y: 50 }, { x: 800, y: 50 }, { x: 800, y: 100 }, { x: 600, y: 100 }] },
+      { text: 'ALLOWED', boundingPolygon: [{ x: 600, y: 110 }, { x: 800, y: 110 }, { x: 800, y: 150 }, { x: 600, y: 150 }] },
+    ] }] },
+    objectsResult: { values: [
+      { boundingBox: { x: 100, y: 100, w: 300, h: 200 }, tags: [{ name: 'dog', confidence: 0.9 }] },
+      { boundingBox: { x: 0, y: 0, w: 5, h: 5 }, tags: [{ name: 'cat', confidence: 0.3 }] },
+    ] },
+    peopleResult: { values: [
+      { boundingBox: { x: 500, y: 0, w: 100, h: 500 }, confidence: 0.93 },
+      { boundingBox: { x: 0, y: 0, w: 10, h: 10 }, confidence: 0.01 },
+    ] },
+    smartCropsResult: { values: [{ aspectRatio: 1.33, boundingBox: { x: 50, y: 0, w: 665, h: 500 } }] },
+  };
+
+  test('asks for every feature in one call and saves what it found', async () => {
+    reply = [200, AZURE_REPLY];
     const saved = [];
     const c = captioner(saved);
     c.queue('n1', 7);
     await c.idle();
     c.stop();
-    assert.deepEqual(saved, [{ id: 'n1', version: 7, caption: 'A dog lying on the grass' }]);
+    assert.equal(saved.length, 1);
+    const [{ caption, text, details }] = saved;
+    assert.equal(caption, 'A dog lying on the grass');
+    assert.equal(text, 'NO DOGS\nALLOWED');
+    assert.deepEqual(details.lines[0], { text: 'NO DOGS', box: { x: 0.6, y: 0.1, w: 0.2, h: 0.1 } });
+    assert.deepEqual(details.dense, [{ text: 'A brown dog', c: 0.75, box: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } }]);
+    assert.deepEqual(details.objects, [{ name: 'dog', c: 0.9, box: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } }]);
+    assert.equal(details.people.length, 1);
+    assert.deepEqual(details.crop, { x: 0.05, y: 0, w: 0.665, h: 1 });
+    assert.equal(details.width, 1000);
     const r = requests.at(-1);
-    assert.match(r.url, /^\/computervision\/imageanalysis:analyze\?api-version=2023-10-01&features=caption&gender-neutral-caption=true$/);
+    const url = new URL(r.url, 'http://x');
+    assert.equal(url.pathname, '/computervision/imageanalysis:analyze');
+    assert.equal(url.searchParams.get('api-version'), '2023-10-01');
+    assert.equal(url.searchParams.get('features'), 'caption,denseCaptions,read,objects,people,smartCrops');
+    assert.equal(url.searchParams.get('gender-neutral-caption'), 'true');
+    assert.equal(url.searchParams.get('smartcrops-aspect-ratios'), '1.33');
     assert.equal(r.key, 'k1');
     assert.equal(r.type, 'application/octet-stream');
     assert.equal(r.size, JPEG.length);
   });
 
-  test('a wrong key stops captions and says why', async () => {
+  test('a feature the region does not offer is left out, and the rest carry on', async () => {
+    reply = [
+      [400, { error: { code: 'InvalidRequest', message: 'The feature DenseCaptions is not supported in this region.' } }],
+      [200, AZURE_REPLY],
+    ];
+    const saved = [];
+    const c = captioner(saved);
+    c.queue('n1', 7);
+    await c.idle();
+    c.stop();
+    assert.equal(c.status.state, 'on');
+    assert.deepEqual(c.status.unsupported, ['denseCaptions']);
+    assert.equal(new URL(requests.at(-1).url, 'http://x').searchParams.get('features'), 'caption,read,objects,people,smartCrops');
+    assert.equal(saved.length, 1);
+  });
+
+  test('a wrong key stops photo analysis and says why', async () => {
     reply = [401, { error: { code: '401', message: 'Access denied due to invalid subscription key.' } }];
     const saved = [];
     const c = captioner(saved);
