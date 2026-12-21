@@ -366,7 +366,13 @@ describe('photo description and GPS location', () => {
     await post({ id, text: 'From the website', createdAt: 6 }, PNG);
     const n = await (await post({ id, text: 'From the website', createdAt: 6, description: 'Building', latitude: '', longitude: '' }, PNG)).json();
     assert.equal(n.description, 'Building');
-    const [latest] = await (await fetch(`${s.base}/api/audit`)).json();
+    // The log is written just after the answer, so give it a moment.
+    let latest;
+    for (let i = 0; i < 50; i++) {
+      [latest] = await (await fetch(`${s.base}/api/audit`)).json();
+      if (latest?.details === 'Recognised: Building') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
     assert.equal(latest.details, 'Recognised: Building');
   });
 

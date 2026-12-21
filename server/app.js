@@ -275,10 +275,13 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision, vide
       if (current && current.data.equals(photo.data)) photo = null;
     }
     const saved = await db.saveNote({ id, text, createdAt, photo, description, location, category, dueAt, done });
-    res.status(before ? 200 : 201).json(toJson(saved));
-    live.noteSaved(saved);
-    push.noteSaved(saved);
-    if (saved.photoVersion && saved.vision == null) captioner.queue(id, saved.photoVersion);
+    // The answer goes after the audit log is written, so the log is in step with what the phone sees.
+    const answer = () => {
+      res.status(before ? 200 : 201).json(toJson(saved));
+      live.noteSaved(saved);
+      push.noteSaved(saved);
+      if (saved.photoVersion && saved.vision == null) captioner.queue(id, saved.photoVersion);
+    };
 
     // A note sent again unchanged (a retry) isn't logged.
     const summary = snippet(text) || (saved.description ? 'Photo: ' + snippet(saved.description) : null);
@@ -308,6 +311,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision, vide
       }
       if (changes.length) await audit(req, { action: 'updated', noteId: id, summary, details: changes.join(', ').slice(0, 400) });
     }
+    answer();
   }));
 
   // Deletes a note everywhere: here, and on phones at their next sync.
