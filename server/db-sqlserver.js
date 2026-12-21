@@ -44,17 +44,45 @@ IF COL_LENGTH(N'dbo.notes', N'caption') IS NULL ALTER TABLE dbo.notes ADD captio
 IF COL_LENGTH(N'dbo.notes', N'photo_text') IS NULL ALTER TABLE dbo.notes ADD photo_text NVARCHAR(MAX) NULL;
 IF COL_LENGTH(N'dbo.notes', N'vision') IS NULL ALTER TABLE dbo.notes ADD vision NVARCHAR(MAX) NULL;
 -- Added later: the category a note is filed under, like "Home". NULL means none.
-IF COL_LENGTH(N'dbo.notes', N'category') IS NULL ALTER TABLE dbo.notes ADD category NVARCHAR(60) NULL;`;
+IF COL_LENGTH(N'dbo.notes', N'category') IS NULL ALTER TABLE dbo.notes ADD category NVARCHAR(60) NULL;
+-- Added later: a follow-up, with when it's due (ms) and whether it's done.
+IF COL_LENGTH(N'dbo.notes', N'due_at') IS NULL ALTER TABLE dbo.notes ADD due_at BIGINT NULL;
+IF COL_LENGTH(N'dbo.notes', N'done') IS NULL ALTER TABLE dbo.notes ADD done BIT NOT NULL CONSTRAINT DF_notes_done DEFAULT 0;
+-- Added later: more photos and videos on a note (the first photo stays in note_photos;
+-- videos themselves are in Azure Blob Storage), and notes deleted, so phones delete them too.
+IF OBJECT_ID(N'dbo.note_media', N'U') IS NULL
+  CREATE TABLE dbo.note_media (
+    id           NVARCHAR(64)   NOT NULL CONSTRAINT PK_note_media PRIMARY KEY,
+    note_id      NVARCHAR(64)   NOT NULL CONSTRAINT FK_note_media_notes REFERENCES dbo.notes (id) ON DELETE CASCADE,
+    kind         NVARCHAR(10)   NOT NULL,
+    content_type NVARCHAR(50)   NOT NULL,
+    size         BIGINT         NOT NULL,
+    data         VARBINARY(MAX) NULL,
+    blob_name    NVARCHAR(200)  NULL,
+    created_at   BIGINT         NOT NULL
+  );
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_note_media_note')
+  CREATE INDEX IX_note_media_note ON dbo.note_media (note_id);
+IF OBJECT_ID(N'dbo.deleted_notes', N'U') IS NULL
+  CREATE TABLE dbo.deleted_notes (
+    id         NVARCHAR(64) NOT NULL CONSTRAINT PK_deleted_notes PRIMARY KEY,
+    deleted_at BIGINT       NOT NULL
+  );`;
 
 const SELECT = `
   SELECT n.id, n.[text], n.category, n.description, n.caption, n.photo_text, n.vision, n.latitude, n.longitude, n.created_at, n.received_at,
-    p.updated_at AS photo_version
+    n.due_at, n.done, p.updated_at AS photo_version,
+    (SELECT m.id, m.kind, m.content_type AS contentType, m.size, m.created_at AS createdAt
+       FROM dbo.note_media m WHERE m.note_id = n.id ORDER BY m.created_at, m.id FOR JSON PATH) AS media_json
   FROM dbo.notes n LEFT JOIN dbo.note_photos p ON p.note_id = n.id`;
 
 const toNote = (r) => r && ({
   id: r.id,
   text: r.text,
   category: r.category ?? null,
+  dueAt: r.due_at == null ? null : Number(r.due_at),
+  done: Boolean(r.done),
+  media: parseJson(r.media_json) || [],
   description: r.description ?? null,
   caption: r.caption ?? null,
   photoText: r.photo_text ?? null,
@@ -89,7 +117,7 @@ function open(connectionString) {
       await (await pool()).request().query('SELECT 1 AS ok');
     },
     // description and location are left as they are when not given (undefined).
-    async saveNote({ id, text, createdAt, photo, description, location, category }) {
+    async saveNote({ id, text, createdAt, photo, description, location, category, dueAt, done }) {
       const p = await pool();
       const r = p.request()
         .input('id', sql.NVarChar(64), id)
@@ -100,6 +128,10 @@ function open(connectionString) {
         .input('contentType', sql.NVarChar(50), photo ? photo.contentType : null)
         .input('data', sql.VarBinary(sql.MAX), photo ? photo.data : null)
         .input('setDescription', sql.Bit, description !== undefined ? 1 : 0)
+        .input('setDue', sql.Bit, dueAt !== undefined ? 1 : 0)
+        .input('dueAt', sql.BigInt, dueAt ?? null)
+        .input('setDone', sql.Bit, done !== undefined ? 1 : 0)
+        .input('done', sql.Bit, done ? 1 : 0)
         .input('setCategory', sql.Bit, category !== undefined ? 1 : 0)
         .input('category', sql.NVarChar(60), category ?? null)
         .input('description', sql.NVarChar(500), description ?? null)
@@ -126,6 +158,9 @@ function open(connectionString) {
           END
           IF @setDescription = 1 UPDATE dbo.notes SET description = @description WHERE id = @id;
           IF @setCategory = 1 UPDATE dbo.notes SET category = @category WHERE id = @id;
+          IF @setDue = 1 UPDATE dbo.notes SET due_at = @dueAt WHERE id = @id;
+          IF @setDone = 1 UPDATE dbo.notes SET done = @done WHERE id = @id;
+          DELETE FROM dbo.deleted_notes WHERE id = @id; -- sent again after a delete: it's back
           IF @setLocation = 1 UPDATE dbo.notes SET latitude = @latitude, longitude = @longitude WHERE id = @id;
         COMMIT;
         ${SELECT} WHERE n.id = @id;`);
@@ -193,6 +228,76 @@ function open(connectionString) {
         WHERE category IS NOT NULL GROUP BY category ORDER BY category`);
       return result.recordset.map((r) => ({ name: r.category, notes: Number(r.notes) }));
     },
+    // A photo or video added to a note. Marks the note as changed. Sent again (a retry), it's kept as it was.
+    async addMedia({ id, noteId, kind, contentType, size, data = null, blobName = null, createdAt }) {
+      const p = await pool();
+      const result = await p.request()
+        .input('id', sql.NVarChar(64), id)
+        .input('noteId', sql.NVarChar(64), noteId)
+        .input('kind', sql.NVarChar(10), kind)
+        .input('contentType', sql.NVarChar(50), contentType)
+        .input('size', sql.BigInt, size)
+        .input('data', sql.VarBinary(sql.MAX), data)
+        .input('blobName', sql.NVarChar(200), blobName)
+        .input('createdAt', sql.BigInt, createdAt)
+        .input('now', sql.BigInt, Date.now())
+        .query(`IF NOT EXISTS (SELECT 1 FROM dbo.note_media WHERE id = @id)
+                  INSERT dbo.note_media (id, note_id, kind, content_type, size, data, blob_name, created_at)
+                  VALUES (@id, @noteId, @kind, @contentType, @size, @data, @blobName, @createdAt);
+                UPDATE dbo.notes SET received_at = @now WHERE id = @noteId;
+                ${SELECT} WHERE n.id = @noteId;`);
+      return toNote(result.recordset[0]);
+    },
+    async getMedia(id) {
+      const p = await pool();
+      const result = await p.request().input('id', sql.NVarChar(64), id).query('SELECT * FROM dbo.note_media WHERE id = @id');
+      const r = result.recordset[0];
+      return r && { id: r.id, noteId: r.note_id, kind: r.kind, contentType: r.content_type, size: Number(r.size),
+        data: r.data || null, blobName: r.blob_name, createdAt: Number(r.created_at) };
+    },
+    // Returns the removed item (for its stored video), or null if it wasn't there.
+    async deleteMedia(noteId, id) {
+      const r = await this.getMedia(id);
+      if (!r || r.noteId !== noteId) return null;
+      const p = await pool();
+      await p.request()
+        .input('id', sql.NVarChar(64), id)
+        .input('noteId', sql.NVarChar(64), noteId)
+        .input('now', sql.BigInt, Date.now())
+        .query(`DELETE FROM dbo.note_media WHERE id = @id AND note_id = @noteId;
+                UPDATE dbo.notes SET received_at = @now WHERE id = @noteId;`);
+      return r;
+    },
+    // Deletes a note with its photos and videos, and remembers it so phones delete it too.
+    // Returns the stored videos to remove, or null if there was no such note.
+    async deleteNote(id) {
+      const p = await pool();
+      const result = await p.request()
+        .input('id', sql.NVarChar(64), id)
+        .input('now', sql.BigInt, Date.now())
+        .query(`SET XACT_ABORT ON;
+                SELECT blob_name FROM dbo.note_media WHERE note_id = @id AND blob_name IS NOT NULL;
+                BEGIN TRANSACTION;
+                  DELETE FROM dbo.notes WHERE id = @id;
+                  DECLARE @gone INT = @@ROWCOUNT;
+                  IF @gone > 0
+                  BEGIN
+                    UPDATE dbo.deleted_notes SET deleted_at = @now WHERE id = @id;
+                    IF @@ROWCOUNT = 0 INSERT dbo.deleted_notes (id, deleted_at) VALUES (@id, @now);
+                  END
+                COMMIT;
+                SELECT @gone AS gone;`);
+      if (!result.recordsets[1]?.[0]?.gone) return null;
+      return { blobs: result.recordsets[0].map((r) => r.blob_name) };
+    },
+    async listDeletions(since, limit = 500) {
+      const p = await pool();
+      const result = await p.request()
+        .input('since', sql.BigInt, since)
+        .input('limit', sql.Int, limit)
+        .query('SELECT TOP (@limit) id, deleted_at FROM dbo.deleted_notes WHERE deleted_at >= @since ORDER BY deleted_at, id');
+      return result.recordset.map((r) => ({ id: r.id, deletedAt: Number(r.deleted_at) }));
+    },
     async getPhoto(id) {
       const p = await pool();
       const result = await p.request().input('id', sql.NVarChar(64), id)
@@ -240,7 +345,7 @@ function open(connectionString) {
       }));
     },
     async reset() {
-      await (await pool()).request().batch('DELETE FROM dbo.note_photos; DELETE FROM dbo.notes; DELETE FROM dbo.audit;');
+      await (await pool()).request().batch('DELETE FROM dbo.note_media; DELETE FROM dbo.note_photos; DELETE FROM dbo.notes; DELETE FROM dbo.audit; DELETE FROM dbo.deleted_notes;');
     },
     async close() {
       if (ready) (await ready.catch(() => null))?.close();

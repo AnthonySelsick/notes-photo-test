@@ -415,6 +415,155 @@ describe('note categories', () => {
   });
 });
 
+describe('follow-ups, more photos and videos, and deletes', () => {
+  const { createDiskStore } = require('../videos');
+  let s;
+  let videoDir;
+  before(async () => {
+    videoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-videos-'));
+    s = await start({ videos: createDiskStore(videoDir) });
+  });
+  after(async () => { await s.stop(); fs.rmSync(videoDir, { recursive: true, force: true }); });
+  const post = (fields, photo) => fetch(`${s.base}/api/notes`, { method: 'POST', body: form(fields, photo) });
+  const get = async (id) => (await fetch(`${s.base}/api/notes/${id}`)).json();
+  const addMedia = (id, mediaId, data, type) => {
+    const fd = new FormData();
+    fd.append('mediaId', mediaId);
+    fd.append('createdAt', '1000');
+    fd.append('file', new Blob([data], { type }), 'f');
+    return fetch(`${s.base}/api/notes/${id}/media`, { method: 'POST', body: fd });
+  };
+
+  test('a follow-up has a due time and can be marked done, and is kept when not sent', async () => {
+    const id = 'fup-note-0001';
+    let n = await (await post({ id, text: 'Fix leak', createdAt: 40, dueAt: '1800000000000', done: '0' })).json();
+    assert.equal(n.dueAt, 1800000000000);
+    assert.equal(n.done, false);
+    n = await (await post({ id, text: 'Fix leak', createdAt: 40 })).json();
+    assert.equal(n.dueAt, 1800000000000);
+    n = await (await post({ id, text: 'Fix leak', createdAt: 40, done: '1' })).json();
+    assert.equal(n.done, true);
+    n = await (await post({ id, text: 'Fix leak', createdAt: 40, dueAt: '', done: '0' })).json();
+    assert.equal(n.dueAt, null);
+    assert.equal((await post({ id, text: 'x', createdAt: 40, dueAt: 'soon' })).status, 400);
+    assert.equal((await post({ id, text: 'x', createdAt: 40, done: 'maybe' })).status, 400);
+  });
+
+  test('more photos and a video on one note, shown, synced and removed', async () => {
+    const id = 'media-note-0001';
+    await post({ id, text: 'Walk round', createdAt: 50 }, JPEG);
+    let res = await addMedia(id, 'media-photo-0001', PNG, 'image/png');
+    assert.equal(res.status, 201);
+    const photo = await res.json();
+    assert.equal(photo.kind, 'photo');
+    assert.equal(photo.url, '/media/media-photo-0001');
+    // A retry doesn't add it twice.
+    res = await addMedia(id, 'media-photo-0001', PNG, 'image/png');
+    assert.equal(res.status, 200);
+    const video = Buffer.from('not really a video, but bytes all the same');
+    res = await addMedia(id, 'media-video-0001', video, 'video/mp4');
+    assert.equal(res.status, 201);
+    let n = await get(id);
+    assert.deepEqual(n.media.map((m) => [m.id, m.kind]), [['media-photo-0001', 'photo'], ['media-video-0001', 'video']]);
+    assert.equal(n.photoUrl.startsWith('/photos/'), true); // the first photo is still the note's photo
+
+    // Phones see the note as changed.
+    const changed = await (await fetch(`${s.base}/api/notes?since=${n.receivedAt}`)).json();
+    assert.equal(changed.find((x) => x.id === id).media.length, 2);
+
+    const got = await fetch(`${s.base}/media/media-photo-0001`);
+    assert.equal(got.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await got.arrayBuffer()), PNG);
+    const played = await fetch(`${s.base}/media/media-video-0001`);
+    assert.equal(played.status, 200);
+    assert.deepEqual(Buffer.from(await played.arrayBuffer()), video);
+    // Videos can be played from part-way through.
+    const part = await fetch(`${s.base}/media/media-video-0001`, { headers: { Range: 'bytes=0-3' } });
+    assert.equal(part.status, 206);
+
+    assert.equal((await addMedia(id, 'media-text-0001', Buffer.from('hi'), 'text/plain')).status, 400);
+    assert.equal((await addMedia('no-such-note-0001', 'media-photo-0002', PNG, 'image/png')).status, 404);
+
+    // A note sent again without media keeps them.
+    n = await (await post({ id, text: 'Walk round the block', createdAt: 50 })).json();
+    assert.equal(n.media.length, 2);
+
+    res = await fetch(`${s.base}/api/notes/${id}/media/media-video-0001`, { method: 'DELETE' });
+    assert.equal(res.status, 204);
+    assert.equal(fs.readdirSync(videoDir).length, 0);
+    assert.equal((await fetch(`${s.base}/api/notes/${id}/media/media-video-0001`, { method: 'DELETE' })).status, 204);
+    assert.deepEqual((await get(id)).media.map((m) => m.id), ['media-photo-0001']);
+  });
+
+  test('videos are turned down when no storage is set up', async () => {
+    const plain = await start();
+    try {
+      await fetch(`${plain.base}/api/notes`, { method: 'POST', body: form({ id: 'novid-note-0001', text: 'x', createdAt: 1 }) });
+      const fd = new FormData();
+      fd.append('mediaId', 'novid-media-0001');
+      fd.append('file', new Blob([Buffer.from('v')], { type: 'video/mp4' }), 'v.mp4');
+      const res = await fetch(`${plain.base}/api/notes/novid-note-0001/media`, { method: 'POST', body: fd });
+      assert.equal(res.status, 503);
+      assert.equal((await (await fetch(`${plain.base}/api/health`)).json()).videos, false);
+    } finally {
+      await plain.stop();
+    }
+  });
+
+  test('a deleted note is gone, phones are told, and sending it again brings it back', async () => {
+    const id = 'del-note-0001';
+    await post({ id, text: 'Old note', createdAt: 60 }, JPEG);
+    await addMedia(id, 'del-media-0001', PNG, 'image/png');
+    const t0 = Date.now() - 1;
+    let res = await fetch(`${s.base}/api/notes/${id}`, { method: 'DELETE' });
+    assert.equal(res.status, 204);
+    assert.equal((await fetch(`${s.base}/api/notes/${id}`)).status, 404);
+    assert.equal((await fetch(`${s.base}/media/del-media-0001`)).status, 404);
+    assert.equal((await fetch(`${s.base}/photos/${id}`)).status, 404);
+    const deletions = await (await fetch(`${s.base}/api/deletions?since=${t0}`)).json();
+    assert.deepEqual(deletions.map((d) => d.id), [id]);
+    // Deleting again is fine (a retry).
+    assert.equal((await fetch(`${s.base}/api/notes/${id}`, { method: 'DELETE' })).status, 204);
+    // A phone that edited it meanwhile sends it again: it's back, and no longer listed as deleted.
+    await post({ id, text: 'Old note, edited', createdAt: 60 });
+    assert.equal((await get(id)).text, 'Old note, edited');
+    assert.deepEqual((await (await fetch(`${s.base}/api/deletions?since=${t0}`)).json()).map((d) => d.id), []);
+  });
+});
+
+describe('video links from Azure Blob Storage', () => {
+  test('playing a video hands over a short-lived link', async () => {
+    const stored = [];
+    const fake = {
+      kind: 'Azure Blob Storage',
+      async put(name, filePath, type) { stored.push({ name, type, size: fs.statSync(filePath).size }); },
+      async link(name) { return `https://example.blob.core.windows.net/note-videos/${name}?sig=x`; },
+      async remove() {},
+    };
+    const s = await start({ videos: fake });
+    try {
+      await fetch(`${s.base}/api/notes`, { method: 'POST', body: form({ id: 'blob-note-0001', text: 'x', createdAt: 1 }) });
+      const fd = new FormData();
+      fd.append('mediaId', 'blob-media-0001');
+      fd.append('file', new Blob([Buffer.alloc(1000)], { type: 'video/quicktime' }), 'v.mov');
+      assert.equal((await fetch(`${s.base}/api/notes/blob-note-0001/media`, { method: 'POST', body: fd })).status, 201);
+      assert.deepEqual(stored, [{ name: 'blob-note-0001/blob-media-0001.mov', type: 'video/quicktime', size: 1000 }]);
+      const res = await fetch(`${s.base}/media/blob-media-0001`, { redirect: 'manual' });
+      assert.equal(res.status, 302);
+      assert.equal(res.headers.get('location'), 'https://example.blob.core.windows.net/note-videos/blob-note-0001/blob-media-0001.mov?sig=x');
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test('the storage setting needs the whole connection string', () => {
+    const { videoStorageSettings } = require('../videos');
+    assert.equal(videoStorageSettings({}), null);
+    assert.throws(() => videoStorageSettings({ AZURE_STORAGE_CONNECTION_STRING: 'nonsense' }), /Connection string/);
+    assert.deepEqual(videoStorageSettings({ AZURE_STORAGE_CONNECTION_STRING: 'DefaultEndpointsProtocol=https;AccountName=a;AccountKey=b;EndpointSuffix=core.windows.net' }).container, 'note-videos');
+  });
+});
+
 describe('photo analysis with Azure AI Vision', () => {
   let s;
   const seen = [];

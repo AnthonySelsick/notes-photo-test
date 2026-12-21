@@ -54,6 +54,10 @@ const ICONS = {
   pin: 'M12 21s-6.5-6.1-6.5-11.2a6.5 6.5 0 0 1 13 0C18.5 14.9 12 21 12 21zM12 12.3a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
   tag: 'M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9zM7.5 7.5h.01',
   folder: 'M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
+  video: 'M4 6h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM16 10l5-3v10l-5-3',
+  mic: 'M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zM6 11a6 6 0 0 0 12 0M12 17v4M9 21h6',
+  flag: 'M5 21V4M5 4h11l-2 4 2 4H5',
+  printer: 'M7 9V4h10v5M7 18H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-2M7 14h10v6H7z',
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
   text: 'M4 7V5h16v2M12 5v14M9 19h6',
   box: 'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4',
@@ -176,6 +180,113 @@ function visionBadges(n) {
     people > 0 && h('span', { class: 'meta-vision', title: `${people} ${people === 1 ? 'person' : 'people'} in the photo` }, icon('user', 14), String(people)),
     n.photoText && h('span', { class: 'meta-vision', title: 'Has text in the photo' }, icon('text', 14)),
   ];
+}
+
+// ---------------------------------------------------------------- follow-ups
+const fmtDue = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const isFollowUp = (n) => n.dueAt != null && !n.done;
+const isOverdue = (n) => isFollowUp(n) && n.dueAt < Date.now();
+function dueBadge(n) {
+  if (n.dueAt == null) return null;
+  if (n.done) return h('span', { class: 'due due-done', title: 'Follow-up done' }, icon('check', 13), 'Done');
+  return h('span', { class: 'due' + (isOverdue(n) ? ' due-late' : ''), title: isOverdue(n) ? 'Follow-up overdue' : 'Follow-up due' },
+    icon('flag', 13), (isOverdue(n) ? 'Overdue · ' : 'Due ') + fmtDue.format(new Date(n.dueAt)));
+}
+// <input type="datetime-local"> works in local time, as "2026-12-24T09:00".
+function toLocalInput(ms) {
+  if (ms == null) return '';
+  const d = new Date(ms);
+  const pad = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+const fromLocalInput = (v) => (v ? new Date(v).getTime() : null);
+
+// ---------------------------------------------------------------- photos and videos on a note
+const mediaCount = (n) => (n.media || []).length;
+// Everything to show in the viewer: the note's own photo first, then the rest.
+function mediaItems(n) {
+  const items = [];
+  if (n.photoUrl) items.push({ id: null, kind: 'photo', url: n.photoUrl, main: true });
+  for (const m of n.media || []) items.push(m);
+  return items;
+}
+function mediaBadge(n) {
+  const extra = mediaCount(n);
+  const videos = (n.media || []).filter((m) => m.kind === 'video').length;
+  return [
+    extra - videos > 0 && h('span', { class: 'meta-vision', title: `${extra - videos} more ${extra - videos === 1 ? 'photo' : 'photos'}` }, icon('image', 14), '+' + (extra - videos)),
+    videos > 0 && h('span', { class: 'meta-vision', title: `${videos} ${videos === 1 ? 'video' : 'videos'}` }, icon('video', 14), String(videos)),
+  ];
+}
+const VIDEO_MAX_BYTES = 250 * 1024 * 1024;
+function sizeText(bytes) {
+  if (!Number.isFinite(bytes)) return '';
+  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+// Sends one more photo or video for a note. Photos are made smaller first, like the first one.
+async function uploadMedia(noteId, file, onProgress) {
+  const isVideo = file.type.startsWith('video/');
+  let body = file;
+  if (!isVideo) body = await preparePhoto(file);
+  else if (file.size > VIDEO_MAX_BYTES) throw new Error(`${file.name || 'That video'} is too big. The limit is 250 MB, about a minute or two of phone video.`);
+  const fd = new FormData();
+  fd.append('mediaId', newId());
+  fd.append('createdAt', String(Date.now()));
+  fd.append('file', body, file.name || (isVideo ? 'video.mp4' : 'photo.jpg'));
+  // XMLHttpRequest, not fetch, so a long video upload can show how far it's got.
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api/notes/${encodeURIComponent(noteId)}/media`);
+    xhr.setRequestHeader('X-Client', 'website');
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
+    xhr.onload = () => {
+      let answer = {};
+      try { answer = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(answer);
+      else reject(new Error(xhr.status === 413 ? 'That file is too big.' : answer.error || `The server answered with error ${xhr.status}.`));
+    };
+    xhr.onerror = () => reject(new Error('Could not reach the server.'));
+    xhr.send(fd);
+  });
+}
+// The note as it now stands on the server, put back into the list.
+async function refreshNote(id) {
+  const res = await fetch('/api/notes/' + encodeURIComponent(id)).catch(() => null);
+  if (!res || !res.ok) return null;
+  const fresh = await res.json();
+  state.notes = state.notes.map((x) => (x.id === id ? fresh : x));
+  viewing.list = viewing.list.map((x) => (x.id === id ? fresh : x));
+  return fresh;
+}
+
+// Typing by talking, where the browser can (Chrome and Edge).
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+function micButton(textarea, onText) {
+  if (!Speech) return null;
+  let rec = null;
+  const btn = h('button', { class: 'btn btn-ghost btn-sm mic', type: 'button', 'aria-pressed': 'false', title: 'Speak your note' }, icon('mic', 16), h('span', { text: 'Speak' }));
+  const stop = () => { rec?.stop(); };
+  btn.addEventListener('click', () => {
+    if (rec) { stop(); return; }
+    rec = new Speech();
+    rec.lang = navigator.language || 'en-ZA';
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.onresult = (e) => {
+      const said = [...e.results].slice(e.resultIndex).filter((r) => r.isFinal).map((r) => r[0].transcript.trim()).join(' ');
+      if (!said) return;
+      const before = textarea.value;
+      textarea.value = before + (before && !/\s$/.test(before) ? ' ' : '') + said;
+      onText(textarea.value);
+    };
+    rec.onend = () => { rec = null; btn.setAttribute('aria-pressed', 'false'); btn.lastChild.textContent = 'Speak'; btn.classList.remove('listening'); };
+    rec.onerror = (e) => { if (e.error === 'not-allowed') toast('The browser wasn\'t allowed to use the microphone.'); };
+    rec.start();
+    btn.setAttribute('aria-pressed', 'true');
+    btn.lastChild.textContent = 'Listening… tap to stop';
+    btn.classList.add('listening');
+  });
+  return btn;
 }
 
 // ---------------------------------------------------------------- categories
@@ -314,9 +425,16 @@ function inRange(n) {
   return n.createdAt >= from;
 }
 function visibleNotes({ type = state.type } = {}) {
-  let list = state.notes.filter((n) =>
-    (type === 'all' || (type === 'photos' ? n.photoUrl : !n.photoUrl)) && inRange(n) && inCategory(n));
-  list = list.slice().sort((a, b) => (state.sort === 'newest' ? b.createdAt - a.createdAt : a.createdAt - b.createdAt));
+  const kinds = {
+    all: () => true,
+    photos: (n) => n.photoUrl || mediaCount(n) > 0,
+    text: (n) => !n.photoUrl && mediaCount(n) === 0,
+    followups: isFollowUp,
+  };
+  let list = state.notes.filter((n) => (kinds[type] || kinds.all)(n) && inRange(n) && inCategory(n));
+  // Follow-ups are listed by when they're due, soonest first.
+  list = list.slice().sort((a, b) => (type === 'followups' ? a.dueAt - b.dueAt
+    : state.sort === 'newest' ? b.createdAt - a.createdAt : a.createdAt - b.createdAt));
   return list;
 }
 
@@ -513,8 +631,9 @@ function notesPage() {
   const base = state.notes.filter(inRange);
   const counts = {
     all: base.length,
-    photos: base.filter((n) => n.photoUrl).length,
-    text: base.filter((n) => !n.photoUrl).length,
+    photos: base.filter((n) => n.photoUrl || mediaCount(n) > 0).length,
+    text: base.filter((n) => !n.photoUrl && mediaCount(n) === 0).length,
+    followups: state.notes.filter(isFollowUp).length,
   };
   const list = visibleNotes();
 
@@ -527,7 +646,8 @@ function notesPage() {
       h('div', { class: 'side-list' },
         sideItem('All notes', 'notes', state.type === 'all', counts.all, () => setFilter({ type: 'all' })),
         sideItem('With photos', 'image', state.type === 'photos', counts.photos, () => setFilter({ type: 'photos' })),
-        sideItem('Text only', 'list', state.type === 'text', counts.text, () => setFilter({ type: 'text' })))),
+        sideItem('Text only', 'list', state.type === 'text', counts.text, () => setFilter({ type: 'text' })),
+        sideItem('Follow-ups', 'flag', state.type === 'followups', counts.followups, () => setFilter({ type: 'followups' })))),
     h('div', { class: 'side-group' }, h('h4', { text: 'When' }),
       h('div', { class: 'side-list' },
         sideItem('Any time', 'clock', state.range === 'all', null, () => setFilter({ range: 'all' })),
@@ -572,7 +692,7 @@ function notesPage() {
         h('a', { class: 'btn btn-primary btn-sm', href: '#/new' }, icon('plus', 16), 'New note'))
       : emptyState('search', 'Nothing matches', 'Try other words, or clear the filters on the left.');
   } else {
-    content = h('div', {}, groupBy(list).map(([label, items]) => [
+    content = h('div', {}, (state.type === 'followups' ? [['Open follow-ups, soonest first', list]] : groupBy(list)).map(([label, items]) => [
       h('div', { class: 'group-title', text: label }),
       state.layout === 'rows'
         ? h('div', { class: 'rows' }, items.map((n) => noteRow(n, list)))
@@ -582,7 +702,7 @@ function notesPage() {
 
   return h('div', { class: 'page container' },
     h('div', { class: 'page-head' },
-      h('div', {}, h('span', { class: 'eyebrow', text: 'Library' }), h('h1', { text: state.type === 'photos' ? 'Notes with photos' : 'All notes' }),
+      h('div', {}, h('span', { class: 'eyebrow', text: 'Library' }), h('h1', { text: { photos: 'Notes with photos', followups: 'Follow-ups', text: 'Text notes' }[state.type] || 'All notes' }),
         h('p', { text: 'Everything from your phone and this website, newest first. Press / to search.' })),
       h('a', { class: 'btn btn-primary btn-sm', href: '#/new' }, icon('plus', 16), 'New note')),
     h('div', { class: 'notes-layout' }, sidebar, h('div', {}, toolbar, content)));
@@ -600,9 +720,13 @@ function groupBy(list) {
 }
 
 function noteCard(n, list) {
+  const firstPhoto = (n.media || []).find((m) => m.kind === 'photo');
+  const firstVideo = (n.media || []).find((m) => m.kind === 'video');
   const media = n.photoUrl
     ? h('div', { class: 'card-media' }, h('img', { src: n.photoUrl, alt: '', loading: 'lazy', style: cropStyle(n) }))
-    : h('div', { class: 'card-media text-only ' + tone(n.id), text: initial(n) });
+    : firstPhoto ? h('div', { class: 'card-media' }, h('img', { src: firstPhoto.url, alt: '', loading: 'lazy' }))
+      : firstVideo ? h('div', { class: 'card-media card-video' }, icon('video', 36))
+        : h('div', { class: 'card-media text-only ' + tone(n.id), text: initial(n) });
   return h('button', { class: 'card' + (state.fresh.has(n.id) ? ' fresh' : ''), type: 'button', onclick: () => openNote(n, list), 'aria-label': 'Open note: ' + title(n).slice(0, 80) },
     state.fresh.has(n.id) && h('span', { class: 'badge badge-new', text: 'New' }),
     media,
@@ -612,8 +736,9 @@ function noteCard(n, list) {
       captionLine(n),
       photoTextLine(n),
       photoLabels(n, 4),
+      dueBadge(n),
       h('div', { class: 'card-meta' }, icon('clock', 14), ago(n.createdAt), n.photoUrl && h('span', { class: 'badge badge-photo', text: 'Photo' }),
-        visionBadges(n),
+        visionBadges(n), mediaBadge(n),
         hasPlace(n) && h('span', { class: 'meta-place', title: 'Has a GPS location' }, icon('pin', 14)))));
 }
 
@@ -627,6 +752,7 @@ function noteRow(n, list) {
       captionLine(n),
       photoTextLine(n),
       photoLabels(n, 3),
+      dueBadge(n),
       h('small', {}, fmtDateTime.format(new Date(n.createdAt)), n.category && ' · ', categoryChip(n))),
     state.fresh.has(n.id) && h('span', { class: 'badge', style: 'background:#16a34a;color:#fff', text: 'New' }),
     icon('right', 18));
@@ -647,7 +773,7 @@ function setFilter(change) {
 
 // ---------------------------------------------------------------- photos
 function photosPage() {
-  const list = state.notes.filter((n) => n.photoUrl).sort((a, b) => b.createdAt - a.createdAt);
+  const list = state.notes.filter((n) => n.photoUrl || mediaCount(n) > 0).sort((a, b) => b.createdAt - a.createdAt);
   let content;
   if (!state.loaded) content = h('div', { class: 'cards' }, [1, 2, 3, 4].map(() => h('div', { class: 'skeleton' })));
   else if (list.length === 0) {
@@ -658,7 +784,10 @@ function photosPage() {
   } else {
     content = h('div', { class: 'gallery' }, list.map((n) =>
       h('button', { type: 'button', onclick: () => openNote(n, list), 'aria-label': 'Open photo: ' + title(n).slice(0, 80) },
-        h('img', { src: n.photoUrl, alt: (n.text || n.caption || n.description || '').slice(0, 120), loading: 'lazy', style: cropStyle(n) }),
+        n.photoUrl || (n.media || []).find((m) => m.kind === 'photo')
+          ? h('img', { src: n.photoUrl || n.media.find((m) => m.kind === 'photo').url, alt: (n.text || n.caption || n.description || '').slice(0, 120), loading: 'lazy', style: cropStyle(n) })
+          : h('span', { class: 'gallery-video' }, icon('video', 36)),
+        mediaCount(n) > 0 && h('span', { class: 'gallery-count', text: `${mediaItems(n).length}` }),
         h('span', { class: 'cap' }, h('b', { text: title(n).slice(0, 60) }), h('br'), ago(n.createdAt)))));
   }
   return h('div', { class: 'page container' },
@@ -673,7 +802,7 @@ const PHOTO_MAX_SIDE = 1600;   // the same size limit as the phone app
 const PHOTO_MAX_BYTES = 15 * 1024 * 1024;
 const SENDABLE = ['image/jpeg', 'image/png', 'image/webp'];
 const ownSaves = new Set();    // notes saved here, so their live echo doesn't pop up as "new"
-const draft = { text: '', photo: null, preview: null, name: '', category: null };
+const draft = { text: '', photo: null, preview: null, name: '', category: null, extra: [], due: '' };
 
 function newId() {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -740,6 +869,25 @@ function newNotePage() {
   }
   const picker = categoryPicker(draft.category, (v) => { draft.category = v; }, { id: 'note-category' });
 
+  // More photos and videos, sent after the note itself.
+  const extraInput = h('input', { type: 'file', accept: 'image/*,video/*', multiple: true, id: 'extra-input', class: 'visually-hidden',
+    onchange: () => { draft.extra.push(...extraInput.files); extraInput.value = ''; drawExtra(); } });
+  const extraList = h('div', { class: 'extra-list' });
+  function drawExtra() {
+    extraList.replaceChildren(
+      draft.extra.map((f, i) => h('span', { class: 'extra-item' }, icon(f.type.startsWith('video/') ? 'video' : 'image', 15),
+        h('span', { class: 'extra-name', text: f.name || 'File' }), h('small', { class: 'muted', text: sizeText(f.size) }),
+        h('button', { type: 'button', 'aria-label': 'Remove ' + (f.name || 'this file'), onclick: () => { draft.extra.splice(i, 1); drawExtra(); } }, icon('x', 14)))),
+      h('label', { class: 'btn btn-ghost btn-sm', for: 'extra-input' }, icon('plus', 16), draft.extra.length ? 'Add more' : 'Add photos or videos'));
+  }
+  drawExtra();
+  const videosOff = state.health && !state.health.videos;
+
+  // A follow-up: when to come back to this note.
+  const due = h('input', { type: 'datetime-local', id: 'note-due', value: draft.due, 'aria-label': 'Follow up by',
+    oninput: () => { draft.due = due.value; } });
+  const mic = micButton(text, (v) => { draft.text = v; });
+
   function drawPhoto() {
     if (draft.preview) {
       drop.className = 'dropzone has-photo';
@@ -791,13 +939,14 @@ function newNotePage() {
     onsubmit: async (e) => {
       e.preventDefault();
       error.textContent = '';
-      if (!draft.text.trim() && !draft.photo) { error.textContent = 'Write something or add a photo first.'; text.focus(); return; }
+      if (!draft.text.trim() && !draft.photo && !draft.extra.length) { error.textContent = 'Write something or add a photo first.'; text.focus(); return; }
       const id = newId();
       const fd = new FormData();
       fd.append('id', id);
       fd.append('text', draft.text.trim());
       fd.append('createdAt', String(Date.now()));
       fd.append('category', cleanCategory(draft.category));
+      if (draft.due) { fd.append('dueAt', String(fromLocalInput(draft.due))); fd.append('done', '0'); }
       if (draft.photo) fd.append('photo', draft.photo, draft.photo.type === 'image/png' ? 'photo.png' : draft.photo.type === 'image/webp' ? 'photo.webp' : 'photo.jpg');
       save.disabled = true;
       save.replaceChildren(h('span', { class: 'spinner' }), 'Saving…');
@@ -806,7 +955,28 @@ function newNotePage() {
       save.disabled = false;
       save.replaceChildren(icon('check', 18), 'Save note');
       if (res && res.ok) {
-        const note = await res.json();
+        let note = await res.json();
+        // Then the rest of the photos and videos, one by one.
+        const failed = [];
+        save.disabled = true;
+        for (const [i, f] of draft.extra.entries()) {
+          const label = `Sending ${i + 1} of ${draft.extra.length}`;
+          save.replaceChildren(h('span', { class: 'spinner' }), label + '…');
+          try {
+            await uploadMedia(id, f, (part) => save.replaceChildren(h('span', { class: 'spinner' }), `${label}: ${Math.round(part * 100)}%`));
+          } catch (err) {
+            failed.push(`${f.name || 'A file'}: ${err.message}`);
+          }
+        }
+        save.disabled = false;
+        save.replaceChildren(icon('check', 18), 'Save note');
+        if (draft.extra.length) {
+          const fresh = await fetch('/api/notes/' + id).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+          if (fresh) note = fresh;
+        }
+        draft.extra = [];
+        draft.due = '';
+        if (failed.length) toast(`The note is saved, but ${failed.length === 1 ? 'one file' : failed.length + ' files'} didn't go: ${failed.join('; ')}`);
         state.notes = [note, ...state.notes.filter((n) => n.id !== note.id)];
         state.fresh.add(note.id);
         clearPhoto();
@@ -836,13 +1006,20 @@ function newNotePage() {
       error.textContent = message;
     },
   },
-  h('label', { class: 'field-label', for: 'note-text', text: 'Note' }),
+  h('div', { class: 'field-row' }, h('label', { class: 'field-label', for: 'note-text', text: 'Note' }), mic),
   text,
   h('label', { class: 'field-label', for: 'note-category', text: 'Category' }),
   picker,
   h('span', { class: 'field-label', text: 'Photo (optional)' }),
   input,
   drop,
+  h('span', { class: 'field-label', text: 'More photos and videos (optional)' }),
+  extraInput,
+  extraList,
+  videosOff && h('p', { class: 'hint muted', text: 'Videos can be added once Azure Blob Storage is set up.' }),
+  h('label', { class: 'field-label', for: 'note-due', text: 'Follow up by (optional)' }),
+  h('div', { class: 'due-row' }, icon('flag', 16), due,
+    h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { due.value = ''; draft.due = ''; } }, 'Clear')),
   error,
   h('div', { class: 'compose-actions' },
     h('a', { class: 'btn btn-ghost', href: '#/notes' }, 'Cancel'),
@@ -868,6 +1045,7 @@ const AUDIT_PAGE = 50;
 const ACTION_LABELS = {
   created: ['Added', 'a-created'],
   updated: ['Changed', 'a-updated'],
+  deleted: ['Deleted', 'a-failed'],
   signin: ['Signed in', 'a-signin'],
   signin_failed: ['Sign-in failed', 'a-failed'],
   signout: ['Signed out', 'a-signin'],
@@ -876,6 +1054,7 @@ const AUDIT_FILTERS = {
   all: null,
   created: 'created',
   updated: 'updated',
+  deleted: 'deleted',
   signins: 'signin,signin_failed,signout',
 };
 const audit = { rows: [], loading: false, done: false, error: false, what: 'all', from: 'all', box: null };
@@ -917,7 +1096,7 @@ function auditPage() {
       type: 'button', class: current === value ? 'active' : '', 'aria-pressed': String(current === value), onclick: () => onpick(value),
     }, text)));
   const toolbar = () => h('div', { class: 'toolbar audit-toolbar' },
-    seg([['all', 'Everything'], ['created', 'Added'], ['updated', 'Changed'], ['signins', 'Sign-ins']], audit.what,
+    seg([['all', 'Everything'], ['created', 'Added'], ['updated', 'Changed'], ['deleted', 'Deleted'], ['signins', 'Sign-ins']], audit.what,
       (v) => { audit.what = v; redraw(); }, 'What happened'),
     seg([['all', 'Anywhere'], ['phone', 'Phone'], ['website', 'Website']], audit.from,
       (v) => { audit.from = v; redraw(); }, 'Where from'),
@@ -1052,6 +1231,7 @@ function aboutPage() {
           row('Live updates', state.live ? 'Connected' : state.authed ? 'Reconnecting' : 'After sign in', state.live ? 'ok' : ''),
           row('Photo analysis', hl ? photoAnalysisStatus(hl) : '…',
             hl?.photoCaptions === 'on' ? 'ok' : hl?.photoCaptions === 'error' ? 'warn' : ''),
+        row('Videos', hl ? (hl.videos ? `On (${hl.videoStorage})` : 'Off (Azure Blob Storage not set up)') : '…', hl?.videos ? 'ok' : ''),
         row('Phone push', hl ? (hl.push ? 'On' : 'Off (Firebase not set up)') : '…', hl?.push ? 'ok' : ''),
           row('Notes', state.loaded ? String(state.notes.length) : '…')))));
 }
@@ -1114,7 +1294,7 @@ function openNoteById(id) {
 }
 
 function openNote(n, list) {
-  viewing = { list, index: Math.max(0, list.indexOf(n)) };
+  viewing = { list, index: Math.max(0, list.indexOf(n)), mediaIndex: 0 };
   state.fresh.delete(n.id);
   drawViewer();
   if (!viewer.open) viewer.showModal();
@@ -1124,28 +1304,153 @@ function drawViewer() {
   const { list, index } = viewing;
   const n = list[index];
   if (!n) return;
-  const nav = (dir) => { viewing.index = (index + dir + list.length) % list.length; drawViewer(); };
+  const nav = (dir) => { viewing.index = (index + dir + list.length) % list.length; viewing.mediaIndex = 0; drawViewer(); };
   const many = list.length > 1;
-  viewer.replaceChildren(h('div', { class: 'viewer' + (n.photoUrl ? '' : ' no-photo') },
-    n.photoUrl && viewerMedia(n),
+  const items = mediaItems(n);
+  if (!(viewing.mediaIndex < items.length)) viewing.mediaIndex = 0;
+  viewer.replaceChildren(h('div', { class: 'viewer' + (items.length ? '' : ' no-photo') },
+    items.length > 0 && viewerMedia(n, items[viewing.mediaIndex]),
     h('div', { class: 'viewer-side' },
       h('div', { class: 'viewer-top' },
         many && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Previous note', onclick: () => nav(-1) }, icon('left')),
         many && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Next note', onclick: () => nav(1) }, icon('right')),
         many && h('span', { class: 'muted', text: `${index + 1} of ${list.length}` }),
         h('span', { class: 'grow' }),
-        n.text && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Copy the note text', onclick: () => copy(n.text) }, icon('copy')),
+        n.text && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Copy the note text', title: 'Copy the text', onclick: () => copy(n.text) }, icon('copy')),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Print or save as PDF', title: 'Print or save as PDF', onclick: () => printNote(n) }, icon('printer')),
+        h('button', { class: 'icon-btn danger', type: 'button', 'aria-label': 'Delete this note', title: 'Delete', onclick: () => deleteNote(n) }, icon('trash')),
         h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => viewer.close() }, icon('x'))),
-      h('p', { class: 'viewer-text' }, highlighted(n.text || 'Photo without text', state.query)),
-      n.photoUrl && inThePhoto(n),
+      h('p', { class: 'viewer-text' }, highlighted(n.text || (items.length ? 'Photo without text' : ''), state.query)),
+      mediaStrip(n, items),
+      n.photoUrl && (viewing.mediaIndex === 0) && inThePhoto(n),
+      followUpBox(n),
       h('dl', { class: 'viewer-meta' },
         h('div', {}, h('dt', { text: 'Category' }), h('dd', {}, viewerCategory(n))),
         h('div', {}, h('dt', { text: 'Written' }), h('dd', { text: fmtDateTime.format(new Date(n.createdAt)) })),
         h('div', {}, h('dt', { text: 'Last synced' }), h('dd', { text: n.receivedAt ? ago(n.receivedAt) : '–' })),
-        h('div', {}, h('dt', { text: 'Photo' }), h('dd', { text: n.photoUrl ? 'Yes' : 'No' })),
+        h('div', {}, h('dt', { text: 'Photos and videos' }), h('dd', { text: String(items.length || 'None') })),
         hasPlace(n) && h('div', {}, h('dt', { text: 'Location' }),
           h('dd', {}, h('a', { href: mapUrl(n), target: '_blank', rel: 'noopener noreferrer', title: 'Open in Google Maps' }, icon('pin', 14), placeText(n))))))));
 }
+
+// Sends a change to some of the note's fields; the phone gets it on its next sync.
+async function saveNoteFields(n, fields) {
+  const fd = new FormData();
+  fd.append('id', n.id);
+  fd.append('text', n.text);
+  fd.append('createdAt', String(n.createdAt));
+  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
+  ownSaves.add(n.id);
+  const res = await fetch('/api/notes', { method: 'POST', headers: { 'X-Client': 'website' }, body: fd }).catch(() => null);
+  if (!res || !res.ok) {
+    ownSaves.delete(n.id);
+    toast(res && res.status === 401 ? 'Please sign in again.' : 'Couldn\'t save that change. Try again.');
+    return null;
+  }
+  const saved = await res.json();
+  Object.assign(n, saved);
+  state.notes = state.notes.map((x) => (x.id === saved.id ? n : x));
+  return saved;
+}
+
+// Thumbnails of every photo and video on the note, to pick one, remove one, or add more.
+function mediaStrip(n, items) {
+  const add = h('input', { type: 'file', accept: 'image/*,video/*', multiple: true, class: 'visually-hidden', id: 'viewer-add',
+    onchange: async () => {
+      const files = [...add.files];
+      add.value = '';
+      for (const [i, f] of files.entries()) {
+        status.textContent = `Sending ${i + 1} of ${files.length}…`;
+        try {
+          ownSaves.add(n.id);
+          await uploadMedia(n.id, f, (part) => { status.textContent = `Sending ${i + 1} of ${files.length}: ${Math.round(part * 100)}%`; });
+        } catch (err) {
+          toast(`${f.name || 'A file'} didn't go: ${err.message}`);
+        }
+      }
+      const fresh = await refreshNote(n.id);
+      if (fresh) Object.assign(n, fresh);
+      drawViewer();
+    } });
+  const status = h('span', { class: 'muted strip-status' });
+  return h('div', { class: 'media-strip' },
+    items.length > 1 && items.map((m, i) => h('span', { class: 'strip-item' + (i === viewing.mediaIndex ? ' active' : '') },
+      h('button', { type: 'button', class: 'strip-thumb', 'aria-label': `Show ${m.kind} ${i + 1}`, onclick: () => { viewing.mediaIndex = i; drawViewer(); } },
+        m.kind === 'video' ? h('span', { class: 'strip-video' }, icon('video', 20)) : h('img', { src: m.url, alt: '', loading: 'lazy' })),
+      !m.main && h('button', { type: 'button', class: 'strip-remove', 'aria-label': `Remove this ${m.kind}`, title: 'Remove',
+        onclick: async () => {
+          if (!confirm(`Remove this ${m.kind} from the note? It goes from the phone too.`)) return;
+          ownSaves.add(n.id);
+          const res = await fetch(`/api/notes/${encodeURIComponent(n.id)}/media/${encodeURIComponent(m.id)}`, { method: 'DELETE', headers: { 'X-Client': 'website' } }).catch(() => null);
+          if (!res || !res.ok) { toast('Couldn\'t remove it. Try again.'); return; }
+          const fresh = await refreshNote(n.id);
+          if (fresh) Object.assign(n, fresh);
+          viewing.mediaIndex = 0;
+          drawViewer();
+        } }, icon('x', 12)))),
+    h('div', { class: 'strip-actions' }, add,
+      h('label', { class: 'btn btn-ghost btn-sm', for: 'viewer-add' }, icon('plus', 16), 'Add photos or videos'), status));
+}
+
+// When to come back to this note, and whether that's done.
+function followUpBox(n) {
+  const input = h('input', { type: 'datetime-local', value: toLocalInput(n.dueAt), 'aria-label': 'Follow up by' });
+  input.addEventListener('change', async () => {
+    const when = fromLocalInput(input.value);
+    if (await saveNoteFields(n, { dueAt: when ? String(when) : '', done: '0' })) {
+      toast(when ? `Follow-up set for ${fmtDue.format(new Date(when))}.` : 'Follow-up removed.');
+      drawViewer();
+    }
+  });
+  const doneBox = n.dueAt != null && h('label', { class: 'check' },
+    h('input', { type: 'checkbox', checked: n.done || null, onchange: async (e) => {
+      if (await saveNoteFields(n, { done: e.target.checked ? '1' : '0' })) drawViewer();
+    } }), 'Done');
+  return h('div', { class: 'follow-up' + (isOverdue(n) ? ' late' : '') },
+    h('span', { class: 'muted' }, icon('flag', 15), n.dueAt == null ? 'Follow up by' : isOverdue(n) ? 'Follow-up overdue' : n.done ? 'Follow-up done' : 'Follow up by'),
+    h('div', { class: 'due-row' }, input, doneBox,
+      n.dueAt != null && h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: async () => {
+        if (await saveNoteFields(n, { dueAt: '', done: '0' })) { toast('Follow-up removed.'); drawViewer(); }
+      } }, 'Remove')));
+}
+
+async function deleteNote(n) {
+  if (!confirm('Delete this note, with its photos and videos? It goes from the phone too, at its next sync.')) return;
+  ownSaves.add(n.id);
+  const res = await fetch('/api/notes/' + encodeURIComponent(n.id), { method: 'DELETE', headers: { 'X-Client': 'website' } }).catch(() => null);
+  if (!res || !res.ok) { toast(res && res.status === 401 ? 'Please sign in again.' : 'Couldn\'t delete it. Try again.'); return; }
+  state.notes = state.notes.filter((x) => x.id !== n.id);
+  viewing.list = viewing.list.filter((x) => x.id !== n.id);
+  if (viewing.list.length) { viewing.index = Math.min(viewing.index, viewing.list.length - 1); viewing.mediaIndex = 0; drawViewer(); } else viewer.close();
+  toast('Note deleted.');
+  render();
+}
+
+// A page with the note's text, details and photos, for the browser to print or save as a PDF.
+function printNote(n) {
+  const photos = mediaItems(n).filter((m) => m.kind === 'photo');
+  const videos = mediaItems(n).filter((m) => m.kind === 'video').length;
+  const page = h('div', { class: 'print-note' },
+    h('h1', { text: title(n).split('\n')[0].slice(0, 80) }),
+    h('p', { class: 'print-meta', text: [fmtDateTime.format(new Date(n.createdAt)), n.category, hasPlace(n) && `GPS ${placeText(n)}`].filter(Boolean).join(' · ') }),
+    n.dueAt != null && h('p', { class: 'print-meta', text: (n.done ? 'Follow-up done. Was due ' : 'Follow up by ') + fmtDue.format(new Date(n.dueAt)) }),
+    n.text && h('p', { class: 'print-text', text: n.text }),
+    n.caption && h('p', { class: 'print-meta', text: 'In the photo: ' + n.caption }),
+    n.photoText && h('p', { class: 'print-meta', text: 'Text in the photo: ' + n.photoText.replace(/\s+/g, ' ') }),
+    hasPlace(n) && h('p', { class: 'print-meta', text: 'Map: ' + mapUrl(n) }),
+    photos.map((m) => h('img', { src: m.url, alt: '' })),
+    videos > 0 && h('p', { class: 'print-meta', text: `${videos} ${videos === 1 ? 'video is' : 'videos are'} on the website with this note.` }));
+  $('#print-area')?.remove();
+  document.body.append(h('div', { id: 'print-area' }, page));
+  // Waits for the photos, so they're on the page that's printed.
+  const waits = [...page.querySelectorAll('img')].map((img) => (img.complete ? null : new Promise((r) => { img.onload = r; img.onerror = r; })));
+  Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, 4000))]).then(() => {
+    document.title = title(n).slice(0, 60) + ' · Note';
+    window.print();
+    setTimeout(() => { $('#print-area')?.remove(); render(); }, 1000);
+  });
+}
+
 // Moves the note to another category; the phone gets the change on its next sync.
 function viewerCategory(n) {
   let pending = n.category || '';
@@ -1179,7 +1484,16 @@ function viewerCategory(n) {
 
 // The photo, with what Vision found drawn over it when "Show boxes" is on.
 let showBoxes = localStorage.getItem('showBoxes') === '1';
-function viewerMedia(n) {
+function viewerMedia(n, item) {
+  if (item.kind === 'video') {
+    viewing.frame = null;
+    return h('div', { class: 'viewer-media' },
+      h('video', { src: item.url, controls: true, playsinline: true, preload: 'metadata', class: 'viewer-video' }));
+  }
+  if (!item.main) {
+    viewing.frame = null;
+    return h('div', { class: 'viewer-media' }, h('div', { class: 'photo-frame' }, h('img', { src: item.url, alt: 'Another photo on this note' })));
+  }
   const v = vis(n);
   const pct = (x) => (Math.round(x * 10000) / 100) + '%';
   const place = (b) => `left:${pct(b.x)};top:${pct(b.y)};width:${pct(b.w)};height:${pct(b.h)}`;

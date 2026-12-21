@@ -42,13 +42,36 @@ function open(dataDir) {
   // photo_text (text read from the photo) and vision (JSON: boxes, people, parts, crop).
   // vision is NULL until the photo has been analysed.
   for (const [name, type] of [['description', 'TEXT'], ['latitude', 'REAL'], ['longitude', 'REAL'], ['caption', 'TEXT'],
-    ['photo_text', 'TEXT'], ['vision', 'TEXT'], ['category', 'TEXT']]) {
+    ['photo_text', 'TEXT'], ['vision', 'TEXT'], ['category', 'TEXT'],
+    // A follow-up: when it's due (ms) and whether it's done.
+    ['due_at', 'INTEGER'], ['done', 'INTEGER NOT NULL DEFAULT 0']]) {
     if (!columns.has(name)) db.exec(`ALTER TABLE notes ADD COLUMN ${name} ${type}`);
   }
+  // More photos and videos on a note (the first photo stays in note_photos), and notes
+  // deleted, so phones can delete them too.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS note_media (
+      id           TEXT PRIMARY KEY,
+      note_id      TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+      kind         TEXT NOT NULL,
+      content_type TEXT NOT NULL,
+      size         INTEGER NOT NULL,
+      data         BLOB,
+      blob_name    TEXT,
+      created_at   INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_note_media_note ON note_media(note_id);
+    CREATE TABLE IF NOT EXISTS deleted_notes (
+      id         TEXT PRIMARY KEY,
+      deleted_at INTEGER NOT NULL
+    );
+  `);
 
   const select = `
     SELECT n.id, n.text, n.category, n.description, n.caption, n.photo_text, n.vision, n.latitude, n.longitude, n.created_at, n.received_at,
-      p.updated_at AS photo_version
+      n.due_at, n.done, p.updated_at AS photo_version,
+      (SELECT json_group_array(json_object('id', m.id, 'kind', m.kind, 'contentType', m.content_type, 'size', m.size, 'createdAt', m.created_at))
+         FROM (SELECT * FROM note_media m WHERE m.note_id = n.id ORDER BY m.created_at, m.id) m) AS media_json
     FROM notes n LEFT JOIN note_photos p ON p.note_id = n.id`;
   const q = {
     upsertNote: db.prepare(`
@@ -61,6 +84,19 @@ function open(dataDir) {
         data = excluded.data, updated_at = excluded.updated_at`),
     setDescription: db.prepare('UPDATE notes SET description = ? WHERE id = ?'),
     setCategory: db.prepare('UPDATE notes SET category = ? WHERE id = ?'),
+    setDue: db.prepare('UPDATE notes SET due_at = ? WHERE id = ?'),
+    setDone: db.prepare('UPDATE notes SET done = ? WHERE id = ?'),
+    forgetDeletion: db.prepare('DELETE FROM deleted_notes WHERE id = ?'),
+    touch: db.prepare('UPDATE notes SET received_at = ? WHERE id = ?'),
+    addMedia: db.prepare(`INSERT INTO note_media (id, note_id, kind, content_type, size, data, blob_name, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+    media: db.prepare('SELECT * FROM note_media WHERE id = ?'),
+    deleteMedia: db.prepare('DELETE FROM note_media WHERE id = ? AND note_id = ?'),
+    blobsOf: db.prepare('SELECT blob_name FROM note_media WHERE note_id = ? AND blob_name IS NOT NULL'),
+    deleteNote: db.prepare('DELETE FROM notes WHERE id = ?'),
+    remember: db.prepare(`INSERT INTO deleted_notes (id, deleted_at) VALUES (?, ?)
+      ON CONFLICT(id) DO UPDATE SET deleted_at = excluded.deleted_at`),
+    deletions: db.prepare('SELECT id, deleted_at FROM deleted_notes WHERE deleted_at >= ? ORDER BY deleted_at, id LIMIT ?'),
     categories: db.prepare(`SELECT category, COUNT(*) AS notes FROM notes WHERE category IS NOT NULL
       GROUP BY category ORDER BY category COLLATE NOCASE`),
     setLocation: db.prepare('UPDATE notes SET latitude = ?, longitude = ? WHERE id = ?'),
@@ -91,6 +127,9 @@ function open(dataDir) {
     id: r.id,
     text: r.text,
     category: r.category ?? null,
+    dueAt: r.due_at == null ? null : Number(r.due_at),
+    done: Boolean(r.done),
+    media: parseJson(r.media_json) || [],
     description: r.description ?? null,
     caption: r.caption ?? null,
     photoText: r.photo_text ?? null,
@@ -109,7 +148,8 @@ function open(dataDir) {
     },
     // description and location are left as they are when not given (undefined),
     // so an older app that doesn't send them doesn't wipe them.
-    async saveNote({ id, text, createdAt, photo, description, location, category }) {
+    // dueAt (a time, or null for no follow-up) and done are left as they are when not given.
+    async saveNote({ id, text, createdAt, photo, description, location, category, dueAt, done }) {
       const now = Date.now();
       db.exec('BEGIN');
       try {
@@ -120,6 +160,9 @@ function open(dataDir) {
         }
         if (description !== undefined) q.setDescription.run(description, id);
         if (category !== undefined) q.setCategory.run(category, id);
+        if (dueAt !== undefined) q.setDue.run(dueAt, id);
+        if (done !== undefined) q.setDone.run(done ? 1 : 0, id);
+        q.forgetDeletion.run(id); // sent again after a delete: it's back
         if (location !== undefined) q.setLocation.run(location?.latitude ?? null, location?.longitude ?? null, id);
         db.exec('COMMIT');
       } catch (e) {
@@ -159,6 +202,44 @@ function open(dataDir) {
     async listUnanalysed(limit = 20) {
       return q.unanalysed.all(limit).map((r) => ({ id: r.id, photoVersion: Number(r.photo_version) }));
     },
+    // A photo or video added to a note. Marks the note as changed. Sent again (a retry), it's kept as it was.
+    async addMedia({ id, noteId, kind, contentType, size, data = null, blobName = null, createdAt }) {
+      if (!q.media.get(id)) q.addMedia.run(id, noteId, kind, contentType, size, data, blobName, createdAt);
+      q.touch.run(Date.now(), noteId);
+      return toNote(q.get.get(noteId));
+    },
+    async getMedia(id) {
+      const r = q.media.get(id);
+      return r && { id: r.id, noteId: r.note_id, kind: r.kind, contentType: r.content_type, size: Number(r.size),
+        data: r.data ? Buffer.from(r.data) : null, blobName: r.blob_name, createdAt: Number(r.created_at) };
+    },
+    // Returns the removed item (for its stored video), or null if it wasn't there.
+    async deleteMedia(noteId, id) {
+      const r = await this.getMedia(id);
+      if (!r || r.noteId !== noteId) return null;
+      q.deleteMedia.run(id, noteId);
+      q.touch.run(Date.now(), noteId);
+      return r;
+    },
+    // Deletes a note with its photos and videos, and remembers it so phones delete it too.
+    // Returns the stored videos to remove, or null if there was no such note.
+    async deleteNote(id) {
+      if (!q.get.get(id)) return null;
+      const blobs = q.blobsOf.all(id).map((r) => r.blob_name);
+      db.exec('BEGIN');
+      try {
+        q.deleteNote.run(id);
+        q.remember.run(id, Date.now());
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+      return { blobs };
+    },
+    async listDeletions(since, limit = 500) {
+      return q.deletions.all(since, limit).map((r) => ({ id: r.id, deletedAt: Number(r.deleted_at) }));
+    },
     async listCategories() {
       return q.categories.all().map((r) => ({ name: r.category, notes: Number(r.notes) }));
     },
@@ -181,7 +262,7 @@ function open(dataDir) {
       return db.prepare(sqlText).all(...args, limit).map(toAudit);
     },
     async reset() {
-      db.exec('DELETE FROM note_photos; DELETE FROM notes; DELETE FROM audit;');
+      db.exec('DELETE FROM note_media; DELETE FROM note_photos; DELETE FROM notes; DELETE FROM audit; DELETE FROM deleted_notes;');
     },
     async close() {
       db.close();

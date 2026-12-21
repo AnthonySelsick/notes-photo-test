@@ -6,9 +6,15 @@ const { openDb } = require('./db');
 const { createLive } = require('./live');
 const { createPush } = require('./push');
 const { createCaptioner } = require('./vision');
+const os = require('node:os');
+const fs = require('node:fs');
 
 const ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
 const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+// Videos from phones (mp4, 3gp), iPhones (mov) and browsers (webm).
+const VIDEO_TYPES = new Map([['video/mp4', 'mp4'], ['video/quicktime', 'mov'], ['video/3gpp', '3gp'], ['video/webm', 'webm']]);
+const PHOTO_MAX = 15 * 1024 * 1024;
+const VIDEO_MAX = 250 * 1024 * 1024;
 const COOKIE = 'notes_key';
 
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -50,7 +56,7 @@ function browserName(ua) {
   return browser || os || null;
 }
 
-const AUDIT_ACTIONS = new Set(['created', 'updated', 'signin', 'signin_failed', 'signout']);
+const AUDIT_ACTIONS = new Set(['created', 'updated', 'deleted', 'signin', 'signin_failed', 'signout']);
 const snippet = (text) => (text || '').replace(/\s+/g, ' ').trim().slice(0, 120) || null;
 
 /**
@@ -59,6 +65,7 @@ const snippet = (text) => (text || '').replace(/\s+/g, ' ').trim().slice(0, 120)
  * accessKey: when set, the phone must send it (X-Access-Key header) and the website
  *   asks for it once per browser. Leave unset only on your own computer.
  * push: from createPush(); sends a Firebase push when a note is saved. Off when not given.
+ * videos: where videos are kept, from videos.js (Azure Blob Storage or a folder). Off when not given.
  * vision: { settings } from visionSettings() turns on photo analysis with Azure AI Vision.
  *   Off when not given. Tests pass { analyze } in place of the Azure call.
  */
@@ -68,7 +75,7 @@ function cleanCategory(value) {
   return c || null;
 }
 
-function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
+function createApp({ dataDir, sqlConnectionString, accessKey, push, vision, videos = null }) {
   const db = openDb({ dataDir, sqlConnectionString });
   const live = createLive();
   push = push || createPush(null);
@@ -84,6 +91,13 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
     storage: multer.memoryStorage(),
     limits: { fileSize: 15 * 1024 * 1024, files: 1 },
     fileFilter: (_req, file, cb) => cb(null, PHOTO_TYPES.has(file.mimetype)),
+  });
+
+  // More photos and videos for a note. Videos can be big, so they wait on disk, not in memory.
+  const mediaUpload = multer({
+    dest: os.tmpdir(),
+    limits: { fileSize: VIDEO_MAX, files: 1 },
+    fileFilter: (_req, file, cb) => cb(null, PHOTO_TYPES.has(file.mimetype) || VIDEO_TYPES.has(file.mimetype)),
   });
 
   const app = express();
@@ -106,6 +120,11 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
     description: n.description ?? null,
     // The category the note is filed under, like "Home"; null when it has none.
     category: n.category ?? null,
+    // A follow-up: when it's due (ms since 1970), or null, and whether it's done.
+    dueAt: n.dueAt ?? null,
+    done: Boolean(n.done),
+    // More photos and videos, after the first photo, oldest first.
+    media: (n.media || []).map((m) => ({ ...m, url: `/media/${m.id}` })),
     // A sentence about the photo from Azure AI Vision, when that's set up.
     caption: n.caption ?? null,
     // Text read from the photo, and the rest of what Vision found: parts of the photo,
@@ -125,7 +144,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
       await db.check();
       res.json({ ok: true, database: db.kind, accessKeyRequired: Boolean(accessKey), push: push.enabled,
         photoCaptions: captioner.status.state, photoFeatures: captioner.status.features,
-        photoFeaturesUnavailable: captioner.status.unsupported });
+        photoFeaturesUnavailable: captioner.status.unsupported, videos: Boolean(videos), videoStorage: videos?.kind || null });
     } catch {
       res.status(503).json({ ok: false, database: db.kind, error: 'The database is not reachable yet.' });
     }
@@ -165,7 +184,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
     if (cookie && sameSecret(cookie, cookieValue)) { req.usedCookie = true; return next(); }
     res.status(401).json({ error: 'Access key needed' });
   };
-  app.use(['/api', '/photos'], requireKey);
+  app.use(['/api', '/photos', '/media'], requireKey);
 
   // List notes, newest first. ?q= searches the note text.
   // ?since=<receivedAt> is for the phone: notes added or changed at or after that time,
@@ -217,6 +236,21 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
       // "home" files the note under an existing "Home", so one place isn't split in two.
       if (category) category = (await db.listCategories()).find((c) => c.name.toLowerCase() === category.toLowerCase())?.name || category;
     }
+    // A follow-up, sent by app 0.11 and later and the website. Left out means "keep what's there".
+    // dueAt: a time in ms, or empty for no follow-up. done: 1 or 0.
+    let dueAt;
+    if (req.body.dueAt !== undefined) {
+      if (req.body.dueAt === '') dueAt = null;
+      else {
+        dueAt = Number(req.body.dueAt);
+        if (!Number.isSafeInteger(dueAt) || dueAt <= 0) return res.status(400).json({ error: 'dueAt is invalid' });
+      }
+    }
+    let done;
+    if (req.body.done !== undefined) {
+      if (!['0', '1', 'true', 'false'].includes(req.body.done)) return res.status(400).json({ error: 'done is invalid' });
+      done = req.body.done === '1' || req.body.done === 'true';
+    }
     let location;
     const { latitude: lat, longitude: lng } = req.body;
     if (lat !== undefined || lng !== undefined) {
@@ -240,7 +274,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
       const current = await db.getPhoto(id);
       if (current && current.data.equals(photo.data)) photo = null;
     }
-    const saved = await db.saveNote({ id, text, createdAt, photo, description, location, category });
+    const saved = await db.saveNote({ id, text, createdAt, photo, description, location, category, dueAt, done });
     res.status(before ? 200 : 201).json(toJson(saved));
     live.noteSaved(saved);
     push.noteSaved(saved);
@@ -251,6 +285,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
     if (!before) {
       const parts = [photo ? 'With a photo' : 'Text only'];
       if (saved.category) parts.push(`in ${saved.category}`);
+      if (saved.dueAt) parts.push('follow-up');
       if (saved.description) parts.push(`showing ${saved.description}`);
       if (saved.latitude != null) parts.push('GPS location');
       await audit(req, { action: 'created', noteId: id, summary, details: parts.join(', ').slice(0, 400) });
@@ -258,6 +293,10 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
       const changes = [];
       if (before.text !== text) changes.push('Text changed');
       if (photo) changes.push(before.photoVersion ? 'Photo replaced' : 'Photo added');
+      if ((before.dueAt ?? null) !== (saved.dueAt ?? null)) {
+        changes.push(saved.dueAt == null ? 'Follow-up removed' : before.dueAt == null ? 'Follow-up added' : 'Follow-up date changed');
+      }
+      if (Boolean(before.done) !== Boolean(saved.done)) changes.push(saved.done ? 'Follow-up done' : 'Follow-up reopened');
       if ((before.category ?? null) !== (saved.category ?? null)) {
         changes.push(saved.category ? `Moved to ${saved.category}` : `Taken out of ${before.category}`);
       }
@@ -269,6 +308,79 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
       }
       if (changes.length) await audit(req, { action: 'updated', noteId: id, summary, details: changes.join(', ').slice(0, 400) });
     }
+  }));
+
+  // Deletes a note everywhere: here, and on phones at their next sync.
+  app.delete('/api/notes/:id', wrap(async (req, res) => {
+    const { id } = req.params;
+    if (!ID_PATTERN.test(id)) return res.status(400).json({ error: 'id is invalid' });
+    const before = await db.getNote(id);
+    const gone = await db.deleteNote(id);
+    for (const name of gone?.blobs || []) await videos?.remove(name).catch((e) => console.error('Video not removed:', e.message));
+    res.status(204).end();
+    if (!gone) return; // already gone: a retry
+    live.noteSaved({ id, receivedAt: Date.now() });
+    push.noteSaved({ id });
+    await audit(req, { action: 'deleted', noteId: id, summary: snippet(before?.text || '') || null,
+      details: [before?.photoVersion && 'with its photo', before?.media?.length && `${before.media.length} more photos or videos`].filter(Boolean).join(', ') || null });
+  }));
+
+  // Notes deleted at or after ?since=, oldest first, for phones to delete too.
+  app.get('/api/deletions', wrap(async (req, res) => {
+    const since = Number(req.query.since ?? 0);
+    if (!Number.isSafeInteger(since) || since < 0) return res.status(400).json({ error: 'since is invalid' });
+    res.json(await db.listDeletions(since));
+  }));
+
+  // Adds a photo or video to a note that already exists. Fields: mediaId (the phone's own id,
+  // so a retry doesn't add it twice), createdAt, and the file as "file".
+  app.post('/api/notes/:id/media', mediaUpload.single('file'), wrap(async (req, res) => {
+    const file = req.file;
+    const cleanup = () => file && fs.promises.rm(file.path, { force: true }).catch(() => {});
+    try {
+      const noteId = req.params.id;
+      const { mediaId } = req.body || {};
+      const createdAt = Number(req.body?.createdAt) || Date.now();
+      if (!ID_PATTERN.test(noteId)) return res.status(400).json({ error: 'id is invalid' });
+      if (typeof mediaId !== 'string' || !ID_PATTERN.test(mediaId)) return res.status(400).json({ error: 'mediaId is missing or invalid' });
+      if (!file) return res.status(400).json({ error: 'Send a photo (JPEG, PNG or WebP) or a video (MP4, MOV, 3GP or WebM) as "file".' });
+      const note = await db.getNote(noteId);
+      if (!note) return res.status(404).json({ error: 'No such note. Send the note first.' });
+      const existing = await db.getMedia(mediaId);
+      if (existing) return res.json(toJson(note).media.find((m) => m.id === mediaId) || {}); // a retry
+      const isVideo = VIDEO_TYPES.has(file.mimetype);
+      let saved;
+      if (isVideo) {
+        if (!videos) return res.status(503).json({ error: 'Video storage isn\'t set up yet. Add AZURE_STORAGE_CONNECTION_STRING to the web app.' });
+        const blobName = `${noteId}/${mediaId}.${VIDEO_TYPES.get(file.mimetype)}`;
+        await videos.put(blobName, file.path, file.mimetype);
+        saved = await db.addMedia({ id: mediaId, noteId, kind: 'video', contentType: file.mimetype, size: file.size, blobName, createdAt });
+      } else {
+        if (file.size > PHOTO_MAX) return res.status(413).json({ error: 'That photo is too big. The limit is 15 MB.' });
+        const data = await fs.promises.readFile(file.path);
+        saved = await db.addMedia({ id: mediaId, noteId, kind: 'photo', contentType: file.mimetype, size: file.size, data, createdAt });
+      }
+      const json = toJson(saved);
+      res.status(201).json(json.media.find((m) => m.id === mediaId));
+      live.noteSaved(saved);
+      push.noteSaved(saved);
+      await audit(req, { action: 'updated', noteId, summary: snippet(saved.text) || null, details: isVideo ? 'Video added' : 'Photo added' });
+    } finally {
+      cleanup();
+    }
+  }));
+
+  app.delete('/api/notes/:id/media/:mediaId', wrap(async (req, res) => {
+    const { id, mediaId } = req.params;
+    if (!ID_PATTERN.test(id) || !ID_PATTERN.test(mediaId)) return res.status(400).json({ error: 'id is invalid' });
+    const gone = await db.deleteMedia(id, mediaId);
+    if (gone?.blobName) await videos?.remove(gone.blobName).catch((e) => console.error('Video not removed:', e.message));
+    res.status(204).end();
+    if (!gone) return; // already gone: a retry
+    const note = await db.getNote(id);
+    if (note) { live.noteSaved(note); push.noteSaved(note); }
+    await audit(req, { action: 'updated', noteId: id, summary: snippet(note?.text || '') || null,
+      details: gone.kind === 'video' ? 'Video removed' : 'Photo removed' });
   }));
 
   // Categories in use, with how many notes each has, for the website's list.
@@ -298,6 +410,23 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
     res.send(photo.data);
   }));
 
+  // A photo or video added to a note. A video stored in Azure is handed over as a short-lived link.
+  app.get('/media/:id', wrap(async (req, res) => {
+    const m = ID_PATTERN.test(req.params.id) ? await db.getMedia(req.params.id) : null;
+    if (!m) return res.status(404).end();
+    if (m.kind === 'photo') {
+      res.set('Content-Type', m.contentType);
+      res.set('Cache-Control', 'private, max-age=31536000, immutable'); // a photo here never changes
+      return res.send(m.data);
+    }
+    if (!videos) return res.status(503).json({ error: 'Video storage isn\'t set up.' });
+    if (videos.link) {
+      res.set('Cache-Control', 'no-store');
+      return res.redirect(302, await videos.link(m.blobName));
+    }
+    res.sendFile(videos.file(m.blobName), { headers: { 'Content-Type': m.contentType } });
+  }));
+
   app.use(express.static(path.join(__dirname, 'public')));
 
   // Turn errors into a short JSON message.
@@ -311,6 +440,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
   app.locals.live = live;
   app.locals.push = push;
   app.locals.captioner = captioner;
+  app.locals.videos = videos;
   return app;
 }
 

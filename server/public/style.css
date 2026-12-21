@@ -642,3 +642,65 @@ dialog::backdrop { background: rgba(8, 12, 28, .65); backdrop-filter: blur(6px);
 }
 .card-body > .cat-chip { justify-self: start; }
 .row small .cat-chip { vertical-align: middle; }
+
+/* ---------- follow-ups ---------- */
+.due {
+  display: inline-flex; align-items: center; gap: 4px; justify-self: start; align-self: flex-start;
+  font-size: 12px; font-weight: 600; color: #b45309; background: rgba(245, 158, 11, .14);
+  padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+}
+.due.due-late { color: #b91c1c; background: rgba(239, 68, 68, .14); }
+.due.due-done { color: #15803d; background: rgba(34, 197, 94, .14); }
+[data-theme="dark"] .due { color: #fbbf24; }
+[data-theme="dark"] .due.due-late { color: #f87171; }
+[data-theme="dark"] .due.due-done { color: #4ade80; }
+.row-main .due { margin-top: 2px; }
+.due-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); }
+.due-row input[type="datetime-local"] {
+  font: inherit; font-size: 15px; color: var(--text); background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: 10px; padding: 7px 10px; outline: none;
+}
+.due-row input[type="datetime-local"]:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--ring); }
+.follow-up { display: grid; gap: 6px; margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; }
+.follow-up.late { border-color: rgba(239, 68, 68, .5); }
+.follow-up > .muted { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.check { display: inline-flex; align-items: center; gap: 6px; color: var(--text); cursor: pointer; }
+.check input { width: 18px; height: 18px; accent-color: var(--accent); }
+
+/* ---------- more photos and videos ---------- */
+.field-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mic.listening { color: #dc2626; border-color: rgba(220, 38, 38, .4); animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 6px rgba(220, 38, 38, .12); } }
+.extra-list { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.extra-item { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 8px 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); font-size: 14px; }
+.extra-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.extra-item button { border: 0; background: transparent; color: var(--muted); cursor: pointer; display: flex; padding: 2px; }
+.media-strip { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 16px; }
+.strip-item { position: relative; }
+.strip-thumb { width: 64px; height: 64px; padding: 0; border: 2px solid transparent; border-radius: 10px; overflow: hidden; cursor: pointer; background: var(--surface-2); display: grid; place-items: center; color: var(--muted); }
+.strip-item.active .strip-thumb { border-color: var(--accent); }
+.strip-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.strip-remove { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--muted); cursor: pointer; display: grid; place-items: center; padding: 0; }
+.strip-remove:hover { color: #dc2626; }
+.strip-actions { display: flex; align-items: center; gap: 8px; flex-basis: 100%; }
+.strip-status { font-size: 13px; }
+.viewer-video { max-width: 100%; max-height: calc(100vh - 32px); background: #000; display: block; }
+.card-media.card-video { display: grid; place-items: center; color: var(--muted); }
+.gallery-video { display: grid; place-items: center; color: var(--muted); aspect-ratio: 4 / 3; }
+.compose .hint { margin: 0; font-size: 13px; }
+.gallery-count { position: absolute; top: 8px; right: 8px; font-size: 12px; font-weight: 700; color: #fff; background: rgba(5, 7, 15, .6); padding: 2px 8px; border-radius: 999px; }
+.icon-btn.danger:hover { color: #dc2626; }
+
+/* ---------- print or save as PDF ---------- */
+#print-area { display: none; }
+@media print {
+  body > *:not(#print-area) { display: none !important; }
+  #print-area { display: block; color: #000; background: #fff; font: 12pt/1.5 system-ui, sans-serif; }
+  .print-note h1 { font-size: 20pt; margin: 0 0 6pt; }
+  .print-meta { color: #444; margin: 0 0 6pt; word-break: break-word; }
+  .print-text { white-space: pre-wrap; margin: 12pt 0; font-size: 13pt; }
+  .print-note img { display: block; max-width: 100%; max-height: 22cm; margin: 12pt 0; page-break-inside: avoid; }
+}
+@media (max-width: 900px) {
+  .viewer-media .viewer-video { max-height: 60vh; }
+}
