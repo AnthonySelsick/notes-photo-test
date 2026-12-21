@@ -75,7 +75,7 @@ function cleanCategory(value) {
   return c || null;
 }
 
-function createApp({ dataDir, sqlConnectionString, accessKey, push, vision, videos = null }) {
+function createApp({ dataDir, sqlConnectionString, accessKey, push, vision, videos = null, videoProblem = null }) {
   const db = openDb({ dataDir, sqlConnectionString });
   const live = createLive();
   push = push || createPush(null);
@@ -144,7 +144,8 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision, vide
       await db.check();
       res.json({ ok: true, database: db.kind, accessKeyRequired: Boolean(accessKey), push: push.enabled,
         photoCaptions: captioner.status.state, photoFeatures: captioner.status.features,
-        photoFeaturesUnavailable: captioner.status.unsupported, videos: Boolean(videos), videoStorage: videos?.kind || null });
+        photoFeaturesUnavailable: captioner.status.unsupported, videos: Boolean(videos), videoStorage: videos?.kind || null,
+        videoProblem: videos ? null : videoProblem || (!(process.env.AZURE_STORAGE_CONNECTION_STRING || '').trim() ? 'AZURE_STORAGE_CONNECTION_STRING is not set on the web app.' : null) });
     } catch {
       res.status(503).json({ ok: false, database: db.kind, error: 'The database is not reachable yet.' });
     }

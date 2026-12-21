@@ -12,7 +12,7 @@ function videoStorageSettings(env = process.env) {
   const connectionString = (env.AZURE_STORAGE_CONNECTION_STRING || '').trim();
   if (!connectionString) return null;
   if (!/AccountName=/i.test(connectionString) || !/AccountKey=/i.test(connectionString)) {
-    throw new Error('AZURE_STORAGE_CONNECTION_STRING should be the whole "Connection string" from the storage account\'s Access keys page.');
+    throw new Error('AZURE_STORAGE_CONNECTION_STRING is set, but it isn\'t the whole "Connection string" from the storage account\'s Access keys page (it should start DefaultEndpointsProtocol=https;AccountName=).');
   }
   return { connectionString, container: (env.VIDEO_CONTAINER || 'note-videos').trim().toLowerCase() };
 }

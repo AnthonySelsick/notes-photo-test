@@ -32,10 +32,12 @@ const dataDir = process.env.DATA_DIR || path.join(__dirname, 'data');
 // Videos: Azure Blob Storage when it's set up; on your own computer, a folder; on Azure
 // without storage set up, off.
 let videos = null;
+let videoProblem = null; // why videos are off, for the About page; never the setting itself
 try {
   const storage = videoStorageSettings();
   if (storage) videos = createBlobStore(storage);
 } catch (err) {
+  videoProblem = err.message;
   console.error(`${err.message} Videos are off until it's fixed.`);
 }
 const onAzure = Boolean(process.env.WEBSITE_SITE_NAME);
@@ -47,7 +49,7 @@ if (onAzure && !accessKey) {
 
 if (!videos && !process.env.WEBSITE_SITE_NAME && !process.env.AZURE_STORAGE_CONNECTION_STRING) videos = createDiskStore(path.join(dataDir, 'videos'));
 
-const app = createApp({ dataDir, sqlConnectionString, accessKey, push: createPush(firebase), vision: vision && { settings: vision }, videos });
+const app = createApp({ dataDir, sqlConnectionString, accessKey, push: createPush(firebase), vision: vision && { settings: vision }, videos, videoProblem });
 
 app.listen(port, () => {
   console.log(sqlConnectionString ? 'Notes server running on Azure SQL.' : `Notes server running. Data is kept in ${dataDir}`);

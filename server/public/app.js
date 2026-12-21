@@ -1231,7 +1231,7 @@ function aboutPage() {
           row('Live updates', state.live ? 'Connected' : state.authed ? 'Reconnecting' : 'After sign in', state.live ? 'ok' : ''),
           row('Photo analysis', hl ? photoAnalysisStatus(hl) : '…',
             hl?.photoCaptions === 'on' ? 'ok' : hl?.photoCaptions === 'error' ? 'warn' : ''),
-        row('Videos', hl ? (hl.videos ? `On (${hl.videoStorage})` : 'Off (Azure Blob Storage not set up)') : '…', hl?.videos ? 'ok' : ''),
+        row('Videos', hl ? (hl.videos ? `On (${hl.videoStorage})` : hl.videoProblem ? `Off: ${hl.videoProblem}` : 'Off (Azure Blob Storage not set up)') : '…', hl?.videos ? 'ok' : hl?.videoProblem ? 'warn' : ''),
         row('Phone push', hl ? (hl.push ? 'On' : 'Off (Firebase not set up)') : '…', hl?.push ? 'ok' : ''),
           row('Notes', state.loaded ? String(state.notes.length) : '…')))));
 }
