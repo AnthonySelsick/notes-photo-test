@@ -62,6 +62,12 @@ const snippet = (text) => (text || '').replace(/\s+/g, ' ').trim().slice(0, 120)
  * vision: { settings } from visionSettings() turns on photo analysis with Azure AI Vision.
  *   Off when not given. Tests pass { analyze } in place of the Azure call.
  */
+// "  midrand   building " -> "midrand building"; at most 60 characters; "" -> null (no category).
+function cleanCategory(value) {
+  const c = value.replace(/\s+/g, ' ').trim().slice(0, 60);
+  return c || null;
+}
+
 function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
   const db = openDb({ dataDir, sqlConnectionString });
   const live = createLive();
@@ -98,6 +104,8 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
     text: n.text,
     // What the phone recognised in the photo, like "Dog, Grass, Pet", and where it was taken.
     description: n.description ?? null,
+    // The category the note is filed under, like "Home"; null when it has none.
+    category: n.category ?? null,
     // A sentence about the photo from Azure AI Vision, when that's set up.
     caption: n.caption ?? null,
     // Text read from the photo, and the rest of what Vision found: parts of the photo,
@@ -169,7 +177,9 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
       return res.json((await db.listChanged(since)).map(toJson));
     }
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 200) : '';
-    res.json((await db.listNotes(q)).map(toJson));
+    // ?category=Home for one category, ?category= (empty) for notes with no category.
+    const category = typeof req.query.category === 'string' ? cleanCategory(req.query.category) : undefined;
+    res.json((await db.listNotes(q, 200, category)).map(toJson));
   }));
 
   // Live updates: an event the moment any note is saved. See live.js.
@@ -198,6 +208,15 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
       if (typeof req.body.description !== 'string') return res.status(400).json({ error: 'description is invalid' });
       description = req.body.description.replace(/\s+/g, ' ').trim().slice(0, 500);
     }
+    // Optional, sent by app 0.10 and later and the website. Left out means "keep what's there";
+    // an empty category means the note has none.
+    let category;
+    if (req.body.category !== undefined) {
+      if (typeof req.body.category !== 'string') return res.status(400).json({ error: 'category is invalid' });
+      category = cleanCategory(req.body.category);
+      // "home" files the note under an existing "Home", so one place isn't split in two.
+      if (category) category = (await db.listCategories()).find((c) => c.name.toLowerCase() === category.toLowerCase())?.name || category;
+    }
     let location;
     const { latitude: lat, longitude: lng } = req.body;
     if (lat !== undefined || lng !== undefined) {
@@ -221,7 +240,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
       const current = await db.getPhoto(id);
       if (current && current.data.equals(photo.data)) photo = null;
     }
-    const saved = await db.saveNote({ id, text, createdAt, photo, description, location });
+    const saved = await db.saveNote({ id, text, createdAt, photo, description, location, category });
     res.status(before ? 200 : 201).json(toJson(saved));
     live.noteSaved(saved);
     push.noteSaved(saved);
@@ -231,6 +250,7 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
     const summary = snippet(text) || (saved.description ? 'Photo: ' + snippet(saved.description) : null);
     if (!before) {
       const parts = [photo ? 'With a photo' : 'Text only'];
+      if (saved.category) parts.push(`in ${saved.category}`);
       if (saved.description) parts.push(`showing ${saved.description}`);
       if (saved.latitude != null) parts.push('GPS location');
       await audit(req, { action: 'created', noteId: id, summary, details: parts.join(', ').slice(0, 400) });
@@ -238,6 +258,9 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
       const changes = [];
       if (before.text !== text) changes.push('Text changed');
       if (photo) changes.push(before.photoVersion ? 'Photo replaced' : 'Photo added');
+      if ((before.category ?? null) !== (saved.category ?? null)) {
+        changes.push(saved.category ? `Moved to ${saved.category}` : `Taken out of ${before.category}`);
+      }
       if ((before.description ?? null) !== (saved.description ?? null) && saved.description) {
         changes.push(`${before.description ? 'Recognised again' : 'Recognised'}: ${saved.description}`);
       }
@@ -246,6 +269,11 @@ function createApp({ dataDir, sqlConnectionString, accessKey, push, vision }) {
       }
       if (changes.length) await audit(req, { action: 'updated', noteId: id, summary, details: changes.join(', ').slice(0, 400) });
     }
+  }));
+
+  // Categories in use, with how many notes each has, for the website's list.
+  app.get('/api/categories', wrap(async (_req, res) => {
+    res.json(await db.listCategories());
   }));
 
   // The audit log, newest first. ?before=<id> pages back; ?action= and ?source= filter.

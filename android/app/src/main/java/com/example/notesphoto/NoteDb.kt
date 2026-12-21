@@ -29,6 +29,8 @@ data class Note(
     val photoText: String? = null,
     /** What the website counted in the photo, like "2 people · dog, car ×2". */
     val photoSeen: String? = null,
+    /** The category the note is filed under, like "Home"; null for none. */
+    val category: String? = null,
 ) {
     val hasLocation: Boolean get() = latitude != null && longitude != null
 }
@@ -37,9 +39,12 @@ data class Note(
  * The phone's own store: one SQLite table, read and written with plain SQL so it is
  * easy to see what is going on. Search is a case-insensitive match on the note text.
  */
-class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 6) {
+class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 7) {
 
     companion object {
+        /** Pass to [list] for notes with no category. */
+        const val NO_CATEGORY = "\u0000none"
+
         @Volatile private var instance: NoteDb? = null
 
         /** One shared connection for the screens and the background sync. */
@@ -64,7 +69,8 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
                 longitude  REAL,
                 caption    TEXT,
                 photo_text TEXT,
-                photo_seen TEXT
+                photo_seen TEXT,
+                category   TEXT
             )
             """.trimIndent()
         )
@@ -90,21 +96,44 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
             db.execSQL("ALTER TABLE notes ADD COLUMN photo_text TEXT")
             db.execSQL("ALTER TABLE notes ADD COLUMN photo_seen TEXT")
         }
+        // Version 7 files notes under categories. Notes already here have none.
+        if (oldVersion < 7) db.execSQL("ALTER TABLE notes ADD COLUMN category TEXT")
     }
 
-    fun list(query: String): List<Note> {
+    /**
+     * Notes matching the search, newest first. category: null for every note,
+     * [NO_CATEGORY] for notes with none, or a category's name.
+     */
+    fun list(query: String, category: String? = null): List<Note> {
         val q = query.trim()
-        val cursor = if (q.isEmpty()) {
-            readableDatabase.rawQuery("SELECT * FROM notes ORDER BY created_at DESC", null)
-        } else {
+        val where = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (q.isNotEmpty()) {
             val escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            readableDatabase.rawQuery(
-                "SELECT * FROM notes WHERE text LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\' OR caption LIKE ?1 ESCAPE '\\' OR photo_text LIKE ?1 ESCAPE '\\' ORDER BY created_at DESC",
-                arrayOf("%$escaped%")
-            )
+            where += listOf("text", "description", "caption", "photo_text", "category")
+                .joinToString(" OR ", "(", ")") { "$it LIKE ? ESCAPE '\\'" }
+            repeat(5) { args += "%$escaped%" }
         }
-        return cursor.use { c -> buildList { while (c.moveToNext()) add(c.toNote()) } }
+        when (category) {
+            null -> {}
+            NO_CATEGORY -> where += "category IS NULL"
+            else -> { where += "category = ? COLLATE NOCASE"; args += category }
+        }
+        val sql = "SELECT * FROM notes" + (if (where.isEmpty()) "" else " WHERE " + where.joinToString(" AND ")) +
+            " ORDER BY created_at DESC"
+        return readableDatabase.rawQuery(sql, args.toTypedArray()).use { c -> buildList { while (c.moveToNext()) add(c.toNote()) } }
     }
+
+    /** Categories in use, with how many notes each has, A to Z. */
+    fun categories(): List<Pair<String, Int>> =
+        readableDatabase.rawQuery(
+            "SELECT category, COUNT(*) FROM notes WHERE category IS NOT NULL GROUP BY category COLLATE NOCASE ORDER BY category COLLATE NOCASE",
+            null,
+        ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getInt(1)) } }
+
+    fun countWithoutCategory(): Int =
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM notes WHERE category IS NULL", null)
+            .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
 
     fun get(id: String): Note? =
         readableDatabase.rawQuery("SELECT * FROM notes WHERE id = ?", arrayOf(id)).use { c ->
@@ -130,6 +159,7 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
             put("caption", note.caption)
             put("photo_text", note.photoText)
             put("photo_seen", note.photoSeen)
+            put("category", note.category)
         }
         writableDatabase.insertWithOnConflict("notes", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -141,8 +171,8 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
     fun markSynced(sent: Note, remotePhotoVersion: Long?) {
         writableDatabase.execSQL(
             "UPDATE notes SET synced = 1, remote_photo_version = ? " +
-                "WHERE id = ? AND text = ? AND IFNULL(photo_path, '') = ? AND IFNULL(description, char(1)) = ?",
-            arrayOf<Any?>(remotePhotoVersion, sent.id, sent.text, sent.photoPath ?: "", sent.description ?: "\u0001")
+                "WHERE id = ? AND text = ? AND IFNULL(photo_path, '') = ? AND IFNULL(description, char(1)) = ? AND IFNULL(category, '') = ?",
+            arrayOf<Any?>(remotePhotoVersion, sent.id, sent.text, sent.photoPath ?: "", sent.description ?: "\u0001", sent.category ?: "")
         )
     }
 
@@ -197,5 +227,6 @@ class NoteDb private constructor(context: Context) : SQLiteOpenHelper(context, "
         caption = getColumnIndexOrThrow("caption").let { if (isNull(it)) null else getString(it) },
         photoText = getColumnIndexOrThrow("photo_text").let { if (isNull(it)) null else getString(it) },
         photoSeen = getColumnIndexOrThrow("photo_seen").let { if (isNull(it)) null else getString(it) },
+        category = getColumnIndexOrThrow("category").let { if (isNull(it)) null else getString(it) },
     )
 }

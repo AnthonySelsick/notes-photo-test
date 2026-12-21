@@ -95,6 +95,14 @@ If Android Studio offers to update the Gradle plugin or library versions, that's
 - On the website, the description shows as tags on each note and in the note viewer, with a **Location** row that opens the spot in Google Maps.
 - The website creates the new columns itself on start. API: `POST /api/notes` takes optional `description`, `latitude` and `longitude` (two empty values remove the location), and notes come back with them.
 
+## Categories
+
+- Each note can be filed under one category, like **Midrand building**, **Home** or **Doornfontein buildings** (those three are there from the start). **New category…** adds another, on the phone or the website. Notes from before have no category.
+- **In the app (0.10 and later):** pick the category under the note text when writing or editing. A new note starts in the category used or looked at last. On the Notes page, the chips under the search box show one category at a time, with how many notes each has, or **No category**.
+- **On the website:** pick it on **New note**, or change it in a note's viewer. **All notes** has a **Category** filter on the left with counts.
+- Categories sync both ways like the rest of the note, and search finds notes by their category's name too. "home" and "Home" count as the same category.
+- Stored in the `category` column of `notes` (added by the server on start). API: `POST /api/notes` takes `category` (empty for none; left out keeps it), `GET /api/notes?category=Home` lists one category (`?category=` for none), and `GET /api/categories` lists those in use with counts.
+
 ## Photo analysis (Azure AI Vision)
 
 When it's set up, the website sends each photo to Azure AI Vision once and keeps what it finds. Phones (0.8 and later) get the caption, and 0.9 and later also get the text and counts, on their next sync.

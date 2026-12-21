@@ -42,16 +42,19 @@ IF COL_LENGTH(N'dbo.notes', N'caption') IS NULL ALTER TABLE dbo.notes ADD captio
 -- Added later: text read from the photo, and the rest of what Azure AI Vision found (JSON).
 -- vision is NULL until the photo has been analysed.
 IF COL_LENGTH(N'dbo.notes', N'photo_text') IS NULL ALTER TABLE dbo.notes ADD photo_text NVARCHAR(MAX) NULL;
-IF COL_LENGTH(N'dbo.notes', N'vision') IS NULL ALTER TABLE dbo.notes ADD vision NVARCHAR(MAX) NULL;`;
+IF COL_LENGTH(N'dbo.notes', N'vision') IS NULL ALTER TABLE dbo.notes ADD vision NVARCHAR(MAX) NULL;
+-- Added later: the category a note is filed under, like "Home". NULL means none.
+IF COL_LENGTH(N'dbo.notes', N'category') IS NULL ALTER TABLE dbo.notes ADD category NVARCHAR(60) NULL;`;
 
 const SELECT = `
-  SELECT n.id, n.[text], n.description, n.caption, n.photo_text, n.vision, n.latitude, n.longitude, n.created_at, n.received_at,
+  SELECT n.id, n.[text], n.category, n.description, n.caption, n.photo_text, n.vision, n.latitude, n.longitude, n.created_at, n.received_at,
     p.updated_at AS photo_version
   FROM dbo.notes n LEFT JOIN dbo.note_photos p ON p.note_id = n.id`;
 
 const toNote = (r) => r && ({
   id: r.id,
   text: r.text,
+  category: r.category ?? null,
   description: r.description ?? null,
   caption: r.caption ?? null,
   photoText: r.photo_text ?? null,
@@ -86,7 +89,7 @@ function open(connectionString) {
       await (await pool()).request().query('SELECT 1 AS ok');
     },
     // description and location are left as they are when not given (undefined).
-    async saveNote({ id, text, createdAt, photo, description, location }) {
+    async saveNote({ id, text, createdAt, photo, description, location, category }) {
       const p = await pool();
       const r = p.request()
         .input('id', sql.NVarChar(64), id)
@@ -97,6 +100,8 @@ function open(connectionString) {
         .input('contentType', sql.NVarChar(50), photo ? photo.contentType : null)
         .input('data', sql.VarBinary(sql.MAX), photo ? photo.data : null)
         .input('setDescription', sql.Bit, description !== undefined ? 1 : 0)
+        .input('setCategory', sql.Bit, category !== undefined ? 1 : 0)
+        .input('category', sql.NVarChar(60), category ?? null)
         .input('description', sql.NVarChar(500), description ?? null)
         .input('setLocation', sql.Bit, location !== undefined ? 1 : 0)
         .input('latitude', sql.Float, location?.latitude ?? null)
@@ -120,6 +125,7 @@ function open(connectionString) {
             UPDATE dbo.notes SET caption = NULL, photo_text = NULL, vision = NULL WHERE id = @id; -- a new photo needs a new analysis
           END
           IF @setDescription = 1 UPDATE dbo.notes SET description = @description WHERE id = @id;
+          IF @setCategory = 1 UPDATE dbo.notes SET category = @category WHERE id = @id;
           IF @setLocation = 1 UPDATE dbo.notes SET latitude = @latitude, longitude = @longitude WHERE id = @id;
         COMMIT;
         ${SELECT} WHERE n.id = @id;`);
@@ -130,18 +136,21 @@ function open(connectionString) {
       const result = await p.request().input('id', sql.NVarChar(64), id).query(`${SELECT} WHERE n.id = @id`);
       return toNote(result.recordset[0]) || null;
     },
-    async listNotes(query, limit = 200) {
+    // category: undefined for every note, null for notes with no category, or a category's name.
+    async listNotes(query, limit = 200, category) {
       const p = await pool();
       const text = (query || '').trim();
       const r = p.request().input('limit', sql.Int, limit);
-      if (!text) {
-        return (await r.query(`${SELECT.replace('SELECT', 'SELECT TOP (@limit)')} ORDER BY n.created_at DESC`))
-          .recordset.map(toNote);
+      const where = [];
+      if (text) {
+        // [ is a wildcard in SQL Server's LIKE as well as % and _.
+        r.input('pattern', sql.NVarChar(sql.MAX), `%${text.replace(/[\\%_[]/g, (c) => '\\' + c)}%`);
+        where.push(`(n.[text] LIKE @pattern ESCAPE '\\' OR n.description LIKE @pattern ESCAPE '\\' OR n.caption LIKE @pattern ESCAPE '\\' OR n.photo_text LIKE @pattern ESCAPE '\\' OR n.category LIKE @pattern ESCAPE '\\')`);
       }
-      // [ is a wildcard in SQL Server's LIKE as well as % and _.
-      r.input('pattern', sql.NVarChar(sql.MAX), `%${text.replace(/[\\%_[]/g, (c) => '\\' + c)}%`);
+      if (category === null) where.push('n.category IS NULL');
+      else if (category !== undefined) { r.input('category', sql.NVarChar(60), category); where.push('n.category = @category'); }
       const result = await r.query(
-        `${SELECT.replace('SELECT', 'SELECT TOP (@limit)')} WHERE (n.[text] LIKE @pattern ESCAPE '\\' OR n.description LIKE @pattern ESCAPE '\\' OR n.caption LIKE @pattern ESCAPE '\\' OR n.photo_text LIKE @pattern ESCAPE '\\') ORDER BY n.created_at DESC`
+        `${SELECT.replace('SELECT', 'SELECT TOP (@limit)')} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY n.created_at DESC`
       );
       return result.recordset.map(toNote);
     },
@@ -177,6 +186,12 @@ function open(connectionString) {
         .query(`SELECT TOP (@limit) n.id, p.updated_at AS photo_version FROM dbo.notes n
                 JOIN dbo.note_photos p ON p.note_id = n.id WHERE n.vision IS NULL ORDER BY n.created_at DESC`);
       return result.recordset.map((r) => ({ id: r.id, photoVersion: Number(r.photo_version) }));
+    },
+    async listCategories() {
+      const p = await pool();
+      const result = await p.request().query(`SELECT category, COUNT(*) AS notes FROM dbo.notes
+        WHERE category IS NOT NULL GROUP BY category ORDER BY category`);
+      return result.recordset.map((r) => ({ name: r.category, notes: Number(r.notes) }));
     },
     async getPhoto(id) {
       const p = await pool();

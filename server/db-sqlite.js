@@ -42,12 +42,12 @@ function open(dataDir) {
   // photo_text (text read from the photo) and vision (JSON: boxes, people, parts, crop).
   // vision is NULL until the photo has been analysed.
   for (const [name, type] of [['description', 'TEXT'], ['latitude', 'REAL'], ['longitude', 'REAL'], ['caption', 'TEXT'],
-    ['photo_text', 'TEXT'], ['vision', 'TEXT']]) {
+    ['photo_text', 'TEXT'], ['vision', 'TEXT'], ['category', 'TEXT']]) {
     if (!columns.has(name)) db.exec(`ALTER TABLE notes ADD COLUMN ${name} ${type}`);
   }
 
   const select = `
-    SELECT n.id, n.text, n.description, n.caption, n.photo_text, n.vision, n.latitude, n.longitude, n.created_at, n.received_at,
+    SELECT n.id, n.text, n.category, n.description, n.caption, n.photo_text, n.vision, n.latitude, n.longitude, n.created_at, n.received_at,
       p.updated_at AS photo_version
     FROM notes n LEFT JOIN note_photos p ON p.note_id = n.id`;
   const q = {
@@ -60,6 +60,9 @@ function open(dataDir) {
       ON CONFLICT(note_id) DO UPDATE SET content_type = excluded.content_type,
         data = excluded.data, updated_at = excluded.updated_at`),
     setDescription: db.prepare('UPDATE notes SET description = ? WHERE id = ?'),
+    setCategory: db.prepare('UPDATE notes SET category = ? WHERE id = ?'),
+    categories: db.prepare(`SELECT category, COUNT(*) AS notes FROM notes WHERE category IS NOT NULL
+      GROUP BY category ORDER BY category COLLATE NOCASE`),
     setLocation: db.prepare('UPDATE notes SET latitude = ?, longitude = ? WHERE id = ?'),
     clearVision: db.prepare('UPDATE notes SET caption = NULL, photo_text = NULL, vision = NULL WHERE id = ?'),
     setVision: db.prepare(`UPDATE notes SET caption = ?, photo_text = ?, vision = ?, received_at = ? WHERE id = ?
@@ -67,9 +70,6 @@ function open(dataDir) {
     unanalysed: db.prepare(`SELECT n.id, p.updated_at AS photo_version FROM notes n
       JOIN note_photos p ON p.note_id = n.id WHERE n.vision IS NULL ORDER BY n.created_at DESC LIMIT ?`),
     get: db.prepare(`${select} WHERE n.id = ?`),
-    list: db.prepare(`${select} ORDER BY n.created_at DESC LIMIT ?`),
-    search: db.prepare(`${select} WHERE n.text LIKE ?1 ESCAPE '\\' OR n.description LIKE ?1 ESCAPE '\\' OR n.caption LIKE ?1 ESCAPE '\\' OR n.photo_text LIKE ?1 ESCAPE '\\'
-      ORDER BY n.created_at DESC LIMIT ?2`),
     changed: db.prepare(`${select} WHERE n.received_at >= ? ORDER BY n.received_at, n.id LIMIT ?`),
     photo: db.prepare('SELECT content_type, data, updated_at FROM note_photos WHERE note_id = ?'),
     addAudit: db.prepare(`INSERT INTO audit (at, action, note_id, source, device, ip, summary, details)
@@ -90,6 +90,7 @@ function open(dataDir) {
   const toNote = (r) => r && ({
     id: r.id,
     text: r.text,
+    category: r.category ?? null,
     description: r.description ?? null,
     caption: r.caption ?? null,
     photoText: r.photo_text ?? null,
@@ -108,7 +109,7 @@ function open(dataDir) {
     },
     // description and location are left as they are when not given (undefined),
     // so an older app that doesn't send them doesn't wipe them.
-    async saveNote({ id, text, createdAt, photo, description, location }) {
+    async saveNote({ id, text, createdAt, photo, description, location, category }) {
       const now = Date.now();
       db.exec('BEGIN');
       try {
@@ -118,6 +119,7 @@ function open(dataDir) {
           q.clearVision.run(id); // a new photo needs a new analysis
         }
         if (description !== undefined) q.setDescription.run(description, id);
+        if (category !== undefined) q.setCategory.run(category, id);
         if (location !== undefined) q.setLocation.run(location?.latitude ?? null, location?.longitude ?? null, id);
         db.exec('COMMIT');
       } catch (e) {
@@ -129,11 +131,20 @@ function open(dataDir) {
     async getNote(id) {
       return toNote(q.get.get(id)) || null;
     },
-    async listNotes(query, limit = 200) {
+    // category: undefined for every note, null for notes with no category, or a category's name.
+    async listNotes(query, limit = 200, category) {
       const text = (query || '').trim();
-      if (!text) return q.list.all(limit).map(toNote);
-      const pattern = `%${text.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
-      return q.search.all(pattern, limit).map(toNote);
+      const where = [];
+      const args = [];
+      if (text) {
+        const pattern = `%${text.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+        where.push(`(${['n.text', 'n.description', 'n.caption', 'n.photo_text', 'n.category'].map((c) => `${c} LIKE ? ESCAPE '\\'`).join(' OR ')})`);
+        args.push(pattern, pattern, pattern, pattern, pattern);
+      }
+      if (category === null) where.push('n.category IS NULL');
+      else if (category !== undefined) { where.push('n.category = ? COLLATE NOCASE'); args.push(category); }
+      const sqlText = `${select} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY n.created_at DESC LIMIT ?`;
+      return db.prepare(sqlText).all(...args, limit).map(toNote);
     },
     async listChanged(since, limit = 500) {
       return q.changed.all(since, limit).map(toNote);
@@ -147,6 +158,9 @@ function open(dataDir) {
     // Photos not analysed yet, newest first.
     async listUnanalysed(limit = 20) {
       return q.unanalysed.all(limit).map((r) => ({ id: r.id, photoVersion: Number(r.photo_version) }));
+    },
+    async listCategories() {
+      return q.categories.all().map((r) => ({ name: r.category, notes: Number(r.notes) }));
     },
     async getPhoto(id) {
       const r = q.photo.get(id);

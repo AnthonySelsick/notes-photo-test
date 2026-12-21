@@ -53,6 +53,7 @@ const ICONS = {
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
   pin: 'M12 21s-6.5-6.1-6.5-11.2a6.5 6.5 0 0 1 13 0C18.5 14.9 12 21 12 21zM12 12.3a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
   tag: 'M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9zM7.5 7.5h.01',
+  folder: 'M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
   text: 'M4 7V5h16v2M12 5v14M9 19h6',
   box: 'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4',
@@ -177,6 +178,44 @@ function visionBadges(n) {
   ];
 }
 
+// ---------------------------------------------------------------- categories
+// The ones to start with; any others made in the app or here join them.
+const STARTING_CATEGORIES = ['Midrand building', 'Home', 'Doornfontein buildings'];
+const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
+function allCategories() {
+  const names = [];
+  for (const name of [...STARTING_CATEGORIES, ...state.categories.map((c) => c.name), ...state.notes.map((n) => n.category)]) {
+    if (name && !names.some((x) => sameName(x, name))) names.push(name);
+  }
+  return names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+const cleanCategory = (v) => (v || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+
+// A list to pick a category from, with "New category…" to type a new one.
+// onchange(name) gets '' for no category.
+function categoryPicker(current, onchange, { id, label = 'Category' } = {}) {
+  const names = allCategories();
+  if (current && !names.some((x) => sameName(x, current))) names.push(current);
+  const select = h('select', { id, 'aria-label': label },
+    h('option', { value: '', text: 'No category' }),
+    names.map((name) => h('option', { value: name, text: name })),
+    h('option', { value: '__new__', text: 'New category…' }));
+  select.value = names.find((x) => current && sameName(x, current)) || '';
+  const custom = h('input', { type: 'text', maxlength: '60', placeholder: 'Name of the new category', 'aria-label': 'New category name', hidden: true });
+  select.addEventListener('change', () => {
+    const isNew = select.value === '__new__';
+    custom.hidden = !isNew;
+    if (isNew) { custom.value = ''; custom.focus(); } else onchange(select.value);
+  });
+  custom.addEventListener('input', () => onchange(cleanCategory(custom.value)));
+  custom.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); custom.blur(); } });
+  return h('span', { class: 'category-picker' }, icon('folder', 16), select, custom);
+}
+
+function categoryChip(n) {
+  return n.category ? h('span', { class: 'cat-chip', title: 'Category' }, icon('folder', 13), highlighted(n.category, state.query)) : null;
+}
+
 function toast(message, action) {
   const el = h('div', { class: 'toast', role: 'status' },
     h('span', { class: 't-icon' }, icon('sparkle', 16)),
@@ -197,6 +236,8 @@ const state = {
   authed: null,       // null until the first answer from the server
   query: '',
   type: 'all',        // all | photos | text
+  category: 'all',    // all | '' (no category) | a category's name
+  categories: [],     // from the server: [{ name, notes }]
   range: 'all',       // all | today | week | month
   sort: 'newest',
   layout: localStorage.getItem('layout') || 'cards',
@@ -207,6 +248,13 @@ const state = {
 };
 
 let lastRequest = 0;
+async function loadCategories() {
+  try {
+    const res = await fetch('/api/categories');
+    if (res.ok) state.categories = await res.json();
+  } catch { /* the list still has the starting ones and those on screen */ }
+}
+
 async function loadNotes() {
   const mine = ++lastRequest;
   let res;
@@ -228,6 +276,7 @@ async function loadNotes() {
   if (!res.ok) { failed(); return; }
   state.notes = await res.json();
   state.loaded = true;
+  loadCategories();
   state.loadError = false;
   const firstTime = state.authed !== true;
   state.authed = true;
@@ -252,6 +301,12 @@ async function loadHealth() {
   }
 }
 
+function inCategory(n, category = state.category) {
+  if (category === 'all') return true;
+  if (category === '') return !n.category;
+  return Boolean(n.category) && sameName(n.category, category);
+}
+
 function inRange(n) {
   if (state.range === 'all') return true;
   const today = startOfDay(Date.now());
@@ -260,7 +315,7 @@ function inRange(n) {
 }
 function visibleNotes({ type = state.type } = {}) {
   let list = state.notes.filter((n) =>
-    (type === 'all' || (type === 'photos' ? n.photoUrl : !n.photoUrl)) && inRange(n));
+    (type === 'all' || (type === 'photos' ? n.photoUrl : !n.photoUrl)) && inRange(n) && inCategory(n));
   list = list.slice().sort((a, b) => (state.sort === 'newest' ? b.createdAt - a.createdAt : a.createdAt - b.createdAt));
   return list;
 }
@@ -454,6 +509,7 @@ function phoneMock() {
 function notesPage() {
   const r = route();
   if (r.params.get('type')) state.type = r.params.get('type');
+  if (r.params.has('category')) state.category = r.params.get('category');
   const base = state.notes.filter(inRange);
   const counts = {
     all: base.length,
@@ -477,7 +533,13 @@ function notesPage() {
         sideItem('Any time', 'clock', state.range === 'all', null, () => setFilter({ range: 'all' })),
         sideItem('Today', 'clock', state.range === 'today', null, () => setFilter({ range: 'today' })),
         sideItem('Last 7 days', 'clock', state.range === 'week', null, () => setFilter({ range: 'week' })),
-        sideItem('Last 30 days', 'clock', state.range === 'month', null, () => setFilter({ range: 'month' })))));
+        sideItem('Last 30 days', 'clock', state.range === 'month', null, () => setFilter({ range: 'month' })))),
+    h('div', { class: 'side-group' }, h('h4', { text: 'Category' }),
+      h('div', { class: 'side-list' },
+        sideItem('All categories', 'folder', state.category === 'all', null, () => setFilter({ category: 'all' })),
+        allCategories().map((name) => sideItem(name, 'folder', state.category !== 'all' && state.category !== '' && sameName(state.category, name),
+          base.filter((n) => inCategory(n, name)).length, () => setFilter({ category: name }))),
+        sideItem('No category', 'folder', state.category === '', base.filter((n) => !n.category).length, () => setFilter({ category: '' })))));
 
   const seg = (options, current, onpick, label) => h('div', { class: 'segmented', role: 'group', 'aria-label': label },
     options.map(([value, text, ic]) => h('button', {
@@ -488,6 +550,8 @@ function notesPage() {
     h('span', { class: 'result' }, `${list.length} ${list.length === 1 ? 'note' : 'notes'}`),
     state.query && h('span', { class: 'chip' }, `"${state.query}"`,
       h('button', { type: 'button', 'aria-label': 'Clear search', onclick: () => setQuery('') }, icon('x', 14))),
+    state.category !== 'all' && h('span', { class: 'chip' }, icon('folder', 14), state.category || 'No category',
+      h('button', { type: 'button', 'aria-label': 'Show all categories', onclick: () => setFilter({ category: 'all' }) }, icon('x', 14))),
     h('span', { class: 'spacer' }),
     seg([['newest', 'Newest'], ['oldest', 'Oldest']], state.sort, (v) => setFilter({ sort: v }), 'Sort'),
     seg([['cards', '', 'cards'], ['rows', '', 'list']], state.layout, (v) => { state.layout = v; localStorage.setItem('layout', v); render(); }, 'Layout'));
@@ -543,6 +607,7 @@ function noteCard(n, list) {
     state.fresh.has(n.id) && h('span', { class: 'badge badge-new', text: 'New' }),
     media,
     h('div', { class: 'card-body' },
+      categoryChip(n),
       h('p', { class: 'card-text' }, highlighted(shownText(n, 'Photo'), state.query)),
       captionLine(n),
       photoTextLine(n),
@@ -562,7 +627,7 @@ function noteRow(n, list) {
       captionLine(n),
       photoTextLine(n),
       photoLabels(n, 3),
-      h('small', { text: fmtDateTime.format(new Date(n.createdAt)) })),
+      h('small', {}, fmtDateTime.format(new Date(n.createdAt)), n.category && ' · ', categoryChip(n))),
     state.fresh.has(n.id) && h('span', { class: 'badge', style: 'background:#16a34a;color:#fff', text: 'New' }),
     icon('right', 18));
 }
@@ -608,7 +673,7 @@ const PHOTO_MAX_SIDE = 1600;   // the same size limit as the phone app
 const PHOTO_MAX_BYTES = 15 * 1024 * 1024;
 const SENDABLE = ['image/jpeg', 'image/png', 'image/webp'];
 const ownSaves = new Set();    // notes saved here, so their live echo doesn't pop up as "new"
-const draft = { text: '', photo: null, preview: null, name: '' };
+const draft = { text: '', photo: null, preview: null, name: '', category: null };
 
 function newId() {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -669,6 +734,11 @@ function newNotePage() {
   const input = h('input', { type: 'file', accept: 'image/*', id: 'photo-input', class: 'visually-hidden', onchange: () => input.files[0] && setPhoto(input.files[0]) });
   const drop = h('div', { class: 'dropzone' });
   const save = h('button', { class: 'btn btn-primary', type: 'submit' }, icon('check', 18), 'Save note');
+  // Starts on the category being looked at, or else the one used last.
+  if (draft.category == null) {
+    draft.category = state.category !== 'all' ? state.category : (localStorage.getItem('lastCategory') || '');
+  }
+  const picker = categoryPicker(draft.category, (v) => { draft.category = v; }, { id: 'note-category' });
 
   function drawPhoto() {
     if (draft.preview) {
@@ -727,6 +797,7 @@ function newNotePage() {
       fd.append('id', id);
       fd.append('text', draft.text.trim());
       fd.append('createdAt', String(Date.now()));
+      fd.append('category', cleanCategory(draft.category));
       if (draft.photo) fd.append('photo', draft.photo, draft.photo.type === 'image/png' ? 'photo.png' : draft.photo.type === 'image/webp' ? 'photo.webp' : 'photo.jpg');
       save.disabled = true;
       save.replaceChildren(h('span', { class: 'spinner' }), 'Saving…');
@@ -740,6 +811,8 @@ function newNotePage() {
         state.fresh.add(note.id);
         clearPhoto();
         draft.text = '';
+        localStorage.setItem('lastCategory', note.category || '');
+        draft.category = null;
         toast('Note saved. It\'s on its way to your phone.', { label: 'View', run: () => openNoteById(note.id) });
         go('#/notes');
         loadNotes();
@@ -765,6 +838,8 @@ function newNotePage() {
   },
   h('label', { class: 'field-label', for: 'note-text', text: 'Note' }),
   text,
+  h('label', { class: 'field-label', for: 'note-category', text: 'Category' }),
+  picker,
   h('span', { class: 'field-label', text: 'Photo (optional)' }),
   input,
   drop,
@@ -1064,12 +1139,44 @@ function drawViewer() {
       h('p', { class: 'viewer-text' }, highlighted(n.text || 'Photo without text', state.query)),
       n.photoUrl && inThePhoto(n),
       h('dl', { class: 'viewer-meta' },
+        h('div', {}, h('dt', { text: 'Category' }), h('dd', {}, viewerCategory(n))),
         h('div', {}, h('dt', { text: 'Written' }), h('dd', { text: fmtDateTime.format(new Date(n.createdAt)) })),
         h('div', {}, h('dt', { text: 'Last synced' }), h('dd', { text: n.receivedAt ? ago(n.receivedAt) : '–' })),
         h('div', {}, h('dt', { text: 'Photo' }), h('dd', { text: n.photoUrl ? 'Yes' : 'No' })),
         hasPlace(n) && h('div', {}, h('dt', { text: 'Location' }),
           h('dd', {}, h('a', { href: mapUrl(n), target: '_blank', rel: 'noopener noreferrer', title: 'Open in Google Maps' }, icon('pin', 14), placeText(n))))))));
 }
+// Moves the note to another category; the phone gets the change on its next sync.
+function viewerCategory(n) {
+  let pending = n.category || '';
+  const picker = categoryPicker(n.category, (v) => { pending = v; if (!picker.querySelector('input:not([hidden])')) moveTo(v); }, { label: 'Category of this note' });
+  const custom = picker.querySelector('input');
+  custom.addEventListener('blur', () => { if (pending && !custom.hidden) moveTo(pending); });
+  async function moveTo(category) {
+    if ((n.category || '') === category) return;
+    const fd = new FormData();
+    fd.append('id', n.id);
+    fd.append('text', n.text);
+    fd.append('createdAt', String(n.createdAt));
+    fd.append('category', category);
+    ownSaves.add(n.id);
+    const res = await fetch('/api/notes', { method: 'POST', headers: { 'X-Client': 'website' }, body: fd }).catch(() => null);
+    if (!res || !res.ok) {
+      ownSaves.delete(n.id);
+      toast(res && res.status === 401 ? 'Please sign in again.' : 'Couldn\'t change the category. Try again.');
+      drawViewer();
+      return;
+    }
+    const saved = await res.json();
+    Object.assign(n, saved);
+    state.notes = state.notes.map((x) => (x.id === saved.id ? n : x));
+    toast(saved.category ? `Moved to ${saved.category}.` : 'Taken out of its category.');
+    loadCategories();
+    drawViewer();
+  }
+  return picker;
+}
+
 // The photo, with what Vision found drawn over it when "Show boxes" is on.
 let showBoxes = localStorage.getItem('showBoxes') === '1';
 function viewerMedia(n) {

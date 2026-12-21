@@ -378,6 +378,43 @@ describe('photo description and GPS location', () => {
   });
 });
 
+describe('note categories', () => {
+  let s;
+  before(async () => { s = await start(); });
+  after(async () => { await s.stop(); });
+  const post = (fields) => fetch(`${s.base}/api/notes`, { method: 'POST', body: form(fields) });
+  const list = async (qs) => (await (await fetch(`${s.base}/api/notes${qs}`)).json()).map((n) => n.id);
+
+  test('files notes under a category, lists them by category, and keeps it when not sent', async () => {
+    let n = await (await post({ id: 'cat-note-0001', text: 'Lift serviced', createdAt: 30, category: '  Midrand   building ' })).json();
+    assert.equal(n.category, 'Midrand building');
+    // Same name in other letters goes to the same category.
+    n = await (await post({ id: 'cat-note-0002', text: 'Gate code', createdAt: 31, category: 'midrand BUILDING' })).json();
+    assert.equal(n.category, 'Midrand building');
+    await post({ id: 'cat-note-0003', text: 'Fix tap', createdAt: 32, category: 'Home' });
+    await post({ id: 'cat-note-0004', text: 'Loose thought', createdAt: 33 });
+
+    assert.deepEqual(await (await fetch(`${s.base}/api/categories`)).json(),
+      [{ name: 'Home', notes: 1 }, { name: 'Midrand building', notes: 2 }]);
+    assert.deepEqual(await list('?category=Midrand%20building'), ['cat-note-0002', 'cat-note-0001']);
+    assert.deepEqual(await list('?category=home'), ['cat-note-0003']);
+    assert.ok((await list('?category=')).includes('cat-note-0004'));
+    assert.ok(!(await list('?category=')).includes('cat-note-0003'));
+    // Search finds a note by its category's name, and works inside a category.
+    assert.deepEqual(await list('?q=midrand'), ['cat-note-0002', 'cat-note-0001']);
+    assert.deepEqual(await list('?q=gate&category=Midrand%20building'), ['cat-note-0002']);
+
+    // An app that doesn't send a category leaves it; an empty one takes the note out.
+    n = await (await post({ id: 'cat-note-0003', text: 'Fix tap today', createdAt: 32 })).json();
+    assert.equal(n.category, 'Home');
+    n = await (await post({ id: 'cat-note-0003', text: 'Fix tap today', createdAt: 32, category: '' })).json();
+    assert.equal(n.category, null);
+    // Phones see the change.
+    const changed = await (await fetch(`${s.base}/api/notes?since=${n.receivedAt}`)).json();
+    assert.equal(changed.find((x) => x.id === 'cat-note-0003').category, null);
+  });
+});
+
 describe('photo analysis with Azure AI Vision', () => {
   let s;
   const seen = [];

@@ -91,6 +91,7 @@ object SyncPrefs {
     private const val KEY_LAST_ERROR = "last_sync_error"
     private const val KEY_LAST_MESSAGE = "last_sync_message"
     private const val KEY_ASKED_LOCATION = "asked_location"
+    private const val KEY_LAST_CATEGORY = "last_category"
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -105,6 +106,10 @@ object SyncPrefs {
     /** Whether the app has already asked once to use the phone's location for photos. */
     fun askedLocation(c: Context): Boolean = prefs(c).getBoolean(KEY_ASKED_LOCATION, false)
     fun setAskedLocation(c: Context) = prefs(c).edit().putBoolean(KEY_ASKED_LOCATION, true).apply()
+
+    /** The category last saved to or looked at, which a new note starts in; null for none. */
+    fun lastCategory(c: Context): String? = prefs(c).getString(KEY_LAST_CATEGORY, null)?.takeIf { it.isNotBlank() }
+    fun setLastCategory(c: Context, category: String?) = prefs(c).edit().putString(KEY_LAST_CATEGORY, category ?: "").apply()
 
     fun setAddress(c: Context, address: String) = prefs(c).edit().putString(KEY_SERVER, address.trim()).apply()
     fun setSince(c: Context, since: Long) = prefs(c).edit().putLong(KEY_SINCE, since).apply()

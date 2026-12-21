@@ -75,6 +75,9 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
     var description by rememberSaveable { mutableStateOf(original?.description) }
     var latitude by rememberSaveable { mutableStateOf(original?.latitude) }
     var longitude by rememberSaveable { mutableStateOf(original?.longitude) }
+    // A new note starts in the category used or looked at last.
+    var category by rememberSaveable { mutableStateOf(if (original == null) SyncPrefs.lastCategory(context) else original.category) }
+    val pickable = remember { categoryNames(db.categories().map { it.first }) }
     var recognising by remember { mutableStateOf(false) }
     var locating by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -206,9 +209,11 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
             caption = if (photoPath == original?.photoPath) original?.caption else null,
             photoText = if (photoPath == original?.photoPath) original?.photoText else null,
             photoSeen = if (photoPath == original?.photoPath) original?.photoSeen else null,
+            category = cleanCategory(category),
         )
         busy = true
         scope.launch {
+            SyncPrefs.setLastCategory(context, updated.category)
             withContext(Dispatchers.IO) {
                 db.save(updated)
                 if (original?.photoPath != null && original.photoPath != photoPath) Photos.delete(original.photoPath)
@@ -250,6 +255,13 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Note") },
                 minLines = 3,
+            )
+            CategoryPicker(
+                category = category,
+                names = pickable,
+                enabled = !busy,
+                onPick = { category = it },
+                modifier = Modifier.fillMaxWidth(),
             )
             val shown = photoPath
             if (shown != null) {
