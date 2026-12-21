@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="photos" path="photos/" />
+    <files-path name="videos" path="videos/" />
+    <!-- A note made into a PDF, to share. -->
+    <cache-path name="pdfs" path="pdfs/" />
 </paths>

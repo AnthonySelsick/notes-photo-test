@@ -1,6 +1,7 @@
 package com.example.notesphoto
 
 import android.content.Context
+import android.net.ConnectivityManager
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -25,6 +26,7 @@ import java.util.concurrent.TimeUnit
 object AutoSync {
     const val NOW = "sync-now"
     private const val PERIODIC = "sync-periodic"
+    private const val VIDEOS = "sync-videos"
 
     private val online = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
@@ -38,6 +40,22 @@ object AutoSync {
             .build()
         // A save during a sync queues one more run after it, so nothing is missed.
         WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.APPEND_OR_REPLACE, work)
+    }
+
+    /** Runs a sync once the phone is on Wi-Fi (or another network that isn't metered), for videos waiting. */
+    fun requestOnWifi(context: Context) {
+        val work = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 60, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(VIDEOS, ExistingWorkPolicy.KEEP, work)
+    }
+
+    /** Whether videos may go up now: on Wi-Fi, or on mobile data if that's allowed in Server settings. */
+    fun maySendVideos(context: Context): Boolean {
+        if (SyncPrefs.videosOnMobileData(context)) return true
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        return cm.activeNetwork != null && !cm.isActiveNetworkMetered
     }
 
     /** Starts or stops the 15-minute background sync to match the setting. */
@@ -61,9 +79,14 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         if (address.isBlank()) return@withContext Result.success()
         val db = NoteDb.shared(ctx)
         val client = SyncClient(db, Photos.dir(ctx))
-        var result = client.sync(address, SyncPrefs.key(ctx), SyncPrefs.since(ctx))
+        val videos = AutoSync.maySendVideos(ctx)
+        var result = client.sync(address, SyncPrefs.key(ctx), SyncPrefs.since(ctx),
+            deletedSince = SyncPrefs.deletedSince(ctx), sendVideos = videos)
         result.movedTo?.let { SyncPrefs.setAddress(ctx, it) }
         SyncPrefs.setSince(ctx, result.since)
+        SyncPrefs.setDeletedSince(ctx, result.deletedSince)
+        // Follow-ups set or changed on the website get their reminders here.
+        Reminders.scheduleAll(ctx, db)
         // Say what's in photos that came from the website, or were saved before recognition
         // was added. The descriptions then go back up in the rounds below.
         PhotoLabels.describeMissing(ctx, db)
@@ -72,9 +95,12 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         var sent = result.sent
         var rounds = 0
         while (result.error == null && db.unsyncedCount() > 0 && rounds++ < 3) {
-            result = client.sync(SyncPrefs.address(ctx), SyncPrefs.key(ctx), SyncPrefs.since(ctx), receive = false)
+            result = client.sync(SyncPrefs.address(ctx), SyncPrefs.key(ctx), SyncPrefs.since(ctx), receive = false,
+                deletedSince = SyncPrefs.deletedSince(ctx), sendVideos = videos)
             sent += result.sent
         }
+        // Videos left for Wi-Fi go up by themselves once the phone is on it.
+        if (result.videosWaiting > 0 && !videos) AutoSync.requestOnWifi(ctx)
         SyncPrefs.record(ctx, result.copy(sent = sent, received = received))
         if (result.offline && runAttemptCount < 8) Result.retry() else Result.success()
     }
@@ -92,6 +118,8 @@ object SyncPrefs {
     private const val KEY_LAST_MESSAGE = "last_sync_message"
     private const val KEY_ASKED_LOCATION = "asked_location"
     private const val KEY_LAST_CATEGORY = "last_category"
+    private const val KEY_DELETED_SINCE = "deleted_since"
+    private const val KEY_VIDEOS_MOBILE = "videos_on_mobile_data"
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -111,6 +139,13 @@ object SyncPrefs {
     fun lastCategory(c: Context): String? = prefs(c).getString(KEY_LAST_CATEGORY, null)?.takeIf { it.isNotBlank() }
     fun setLastCategory(c: Context, category: String?) = prefs(c).edit().putString(KEY_LAST_CATEGORY, category ?: "").apply()
 
+    fun deletedSince(c: Context): Long = prefs(c).getLong(KEY_DELETED_SINCE, 0)
+    fun setDeletedSince(c: Context, since: Long) = prefs(c).edit().putLong(KEY_DELETED_SINCE, since).apply()
+
+    /** Whether videos may go up on mobile data. Off: they wait for Wi-Fi. */
+    fun videosOnMobileData(c: Context): Boolean = prefs(c).getBoolean(KEY_VIDEOS_MOBILE, false)
+    fun setVideosOnMobileData(c: Context, on: Boolean) = prefs(c).edit().putBoolean(KEY_VIDEOS_MOBILE, on).apply()
+
     fun setAddress(c: Context, address: String) = prefs(c).edit().putString(KEY_SERVER, address.trim()).apply()
     fun setSince(c: Context, since: Long) = prefs(c).edit().putLong(KEY_SINCE, since).apply()
 
@@ -126,6 +161,7 @@ object SyncPrefs {
             .apply {
                 if (changed) {
                     putLong(KEY_SINCE, 0)
+                    putLong(KEY_DELETED_SINCE, 0)
                     remove(KEY_LAST_ERROR)
                     remove(KEY_LAST_AT)
                 }

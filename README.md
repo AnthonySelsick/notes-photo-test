@@ -95,6 +95,22 @@ If Android Studio offers to update the Gradle plugin or library versions, that's
 - On the website, the description shows as tags on each note and in the note viewer, with a **Location** row that opens the spot in Google Maps.
 - The website creates the new columns itself on start. API: `POST /api/notes` takes optional `description`, `latitude` and `longitude` (two empty values remove the location), and notes come back with them.
 
+## Voice, more photos, videos, follow-ups, PDF and deletes (app 0.11)
+
+- **Speak a note:** the microphone in the note box (app) or **Speak** on New note (website, in Chrome or Edge) types what you say. On the phone this is Android's own speech typing from the Google app, so it's free and needs no Azure; the sound itself isn't kept.
+- **More photos and videos:** under **More photos and videos**, add from the gallery, take a photo, or record a video (the app stops recording after a minute). The website takes them on New note, or with **Add photos or videos** in a note. The first photo stays the note's main photo (the one Vision reads); the rest show as thumbnails. Removing one removes it everywhere.
+- **Videos:** kept in **Azure Blob Storage**, not the database. The phone sends videos on Wi-Fi only, unless **Send videos on mobile data** is on in Server settings. Up to 250 MB each. Videos play on the website and in the app through a link that works for two hours.
+- **Follow-ups:** switch on **Follow up** in a note and pick a date and time; tick **Done** when it's done. The phone shows a notification when it's due (it asks once to allow notifications). The Notes page has a **Follow-ups** chip, and the website a **Follow-ups** filter, soonest first. Synced both ways.
+- **Share as PDF:** the share button on a note (app) makes a PDF with the text, category, dates, location and photos, and opens the share sheet. On the website, the printer button in a note prints it or saves it as a PDF.
+- **Deletes that sync:** deleting a note on the phone deletes it on the website at the next sync, and deleting on the website (bin button in a note) deletes it on phones. A note changed on a phone before it heard about the delete comes back, since that change is newer.
+
+Set up video storage once (the server runs without it; videos are turned down until it's there):
+1. In the Azure portal, **Create a resource**, search for **Storage account**, and create it in the same resource group as the web app: a unique name in lower-case letters and digits, region **South Africa North**, performance **Standard**, redundancy **Locally-redundant storage (LRS)**. The defaults on the other tabs are fine.
+2. Open the storage account, then **Security + networking > Access keys**. Next to **Connection string** under key1, choose **Show** and copy it.
+3. Open the web app, then **Settings > Environment variables**, add `AZURE_STORAGE_CONNECTION_STRING` with that value, and **Apply**. The site restarts, creates a private `note-videos` container by itself, and the About page shows **Videos: On**.
+
+API: `DELETE /api/notes/:id`, `GET /api/deletions?since=`, `POST /api/notes/:id/media` (fields `mediaId`, `createdAt`, file `file`), `DELETE /api/notes/:id/media/:mediaId`, `GET /media/:mediaId`. `POST /api/notes` also takes `dueAt` (ms, empty for none) and `done` (1 or 0). Notes carry `dueAt`, `done` and `media`.
+
 ## Categories
 
 - Each note can be filed under one category, like **Midrand building**, **Home** or **Doornfontein buildings** (those three are there from the start). **New category…** adds another, on the phone or the website. Notes from before have no category.

@@ -70,4 +70,34 @@ object Photos {
         if (path != null) File(path).delete()
     }
 
+    // ---------------------------------------------------------------- videos
+
+    /** The website takes videos up to 250 MB, about a minute or two from a phone camera. */
+    const val VIDEO_MAX_BYTES = 250L * 1024 * 1024
+    /** Videos recorded in the app stop after a minute. */
+    const val VIDEO_MAX_SECONDS = 60
+
+    fun videoDir(context: Context): File = File(context.filesDir, "videos").apply { mkdirs() }
+
+    fun newVideoFile(context: Context): File = File(videoDir(context), "${UUID.randomUUID()}.mp4")
+
+    /** Copies a video picked from the gallery into app storage. Returns the file and its type, or null. */
+    fun importVideo(context: Context, source: Uri): Pair<File, String>? {
+        val type = context.contentResolver.getType(source)?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+        val ext = when (type) { "video/quicktime" -> "mov"; "video/3gpp" -> "3gp"; "video/webm" -> "webm"; else -> "mp4" }
+        val file = File(videoDir(context), "${UUID.randomUUID()}.$ext")
+        return try {
+            context.contentResolver.openInputStream(source)?.use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            } ?: return null
+            file to type
+        } catch (e: Exception) {
+            file.delete()
+            null
+        }
+    }
+
+    /** Whether a picked item is a video rather than a photo. */
+    fun isVideo(context: Context, uri: Uri): Boolean = context.contentResolver.getType(uri)?.startsWith("video/") == true
+
 }

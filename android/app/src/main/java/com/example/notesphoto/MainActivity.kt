@@ -1,5 +1,6 @@
 package com.example.notesphoto
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -90,14 +91,31 @@ class MainActivity : ComponentActivity() {
         AutoSync.request(this)
     }
 
+    // A note to open, from tapping a follow-up reminder.
+    private val openRequest = mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(Reminders.EXTRA_NOTE)?.let { openRequest.value = it }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) intent?.getStringExtra(Reminders.EXTRA_NOTE)?.let { openRequest.value = it }
         enableEdgeToEdge()
         setContent {
             AppTheme {
                 // null = not editing; "" = a new note; anything else = the id of the note being edited.
                 var editing by rememberSaveable { mutableStateOf<String?>(null) }
                 var startWithCamera by rememberSaveable { mutableStateOf(false) }
+                val wanted = openRequest.value
+                LaunchedEffect(wanted) {
+                    if (wanted != null) {
+                        if (db.get(wanted) != null) { startWithCamera = false; editing = wanted }
+                        openRequest.value = null
+                    }
+                }
                 val current = editing
                 if (current == null) {
                     AppShell(

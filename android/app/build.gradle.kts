@@ -18,8 +18,8 @@ android {
         applicationId = "com.example.notesphoto"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.10"
+        versionCode = 11
+        versionName = "0.11"
     }
 
     // A fixed test key, kept in the repo, so every build from GitHub is signed the same way

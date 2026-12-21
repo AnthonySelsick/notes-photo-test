@@ -35,6 +35,7 @@ internal fun SettingsScreen(db: NoteDb, modifier: Modifier, onSaved: () -> Unit)
     var address by rememberSaveable { mutableStateOf(SyncPrefs.address(context)) }
     var key by rememberSaveable { mutableStateOf(SyncPrefs.key(context)) }
     var auto by rememberSaveable { mutableStateOf(SyncPrefs.auto(context)) }
+    var videosOnData by rememberSaveable { mutableStateOf(SyncPrefs.videosOnMobileData(context)) }
     val pushReady = remember { Push.available(context) }
 
     Column(
@@ -79,11 +80,23 @@ internal fun SettingsScreen(db: NoteDb, modifier: Modifier, onSaved: () -> Unit)
             }
             Switch(checked = auto, onCheckedChange = { auto = it })
         }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Send videos on mobile data", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Off: videos wait for Wi-Fi, since a minute of video can be 100 MB. Notes and photos always go straight away.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = videosOnData, onCheckedChange = { videosOnData = it })
+        }
         Button(
             onClick = {
                 if (address.isBlank() || SyncClient.notesUrl(address) != null) {
                     // A different website starts from scratch: everything goes up and comes down.
                     SyncPrefs.save(context, db, address, key, auto)
+                    SyncPrefs.setVideosOnMobileData(context, videosOnData)
                     AutoSync.schedule(context)
                     AutoSync.request(context)
                     LiveUpdates.restart(context)

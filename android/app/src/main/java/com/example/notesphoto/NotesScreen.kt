@@ -54,17 +54,21 @@ internal fun NotesScreen(db: NoteDb, reload: Int, modifier: Modifier, onOpen: (S
     var query by rememberSaveable { mutableStateOf("") }
     // null = every category; NoteDb.NO_CATEGORY = notes with none; else a category's name.
     var category by rememberSaveable { mutableStateOf<String?>(null) }
+    // Only open follow-ups, soonest first.
+    var followUps by rememberSaveable { mutableStateOf(false) }
+    var openFollowUps by remember { mutableStateOf(0) }
     var notes by remember { mutableStateOf(emptyList<Note>()) }
     var inUse by remember { mutableStateOf(emptyList<Pair<String, Int>>()) }
     var withoutCategory by remember { mutableStateOf(0) }
 
-    LaunchedEffect(query, category, reload) {
+    LaunchedEffect(query, category, followUps, reload) {
         val (found, used, none) = withContext(Dispatchers.IO) {
-            Triple(db.list(query, category), db.categories(), db.countWithoutCategory())
+            Triple(db.list(query, category, followUps), db.categories(), db.countWithoutCategory())
         }
         notes = found
         inUse = used
         withoutCategory = none
+        openFollowUps = withContext(Dispatchers.IO) { db.openFollowUps().size }
     }
 
     fun pick(c: String?) {
@@ -89,7 +93,13 @@ internal fun NotesScreen(db: NoteDb, reload: Int, modifier: Modifier, onOpen: (S
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FilterChip(selected = category == null, onClick = { pick(null) }, label = { Text("All") })
+            FilterChip(selected = category == null && !followUps, onClick = { pick(null); followUps = false }, label = { Text("All") })
+            FilterChip(
+                selected = followUps,
+                onClick = { followUps = !followUps },
+                label = { Text(if (openFollowUps > 0) "Follow-ups  $openFollowUps" else "Follow-ups") },
+                leadingIcon = { Icon(AppIcons.Flag, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            )
             for (name in categoryNames(inUse.map { it.first })) {
                 val n = counts[name.lowercase()] ?: 0
                 FilterChip(
@@ -110,6 +120,7 @@ internal fun NotesScreen(db: NoteDb, reload: Int, modifier: Modifier, onOpen: (S
                 Text(
                     when {
                         query.isNotBlank() -> "No notes match \"$query\"."
+                        followUps -> "No open follow-ups. Switch on Follow up in a note to add one."
                         category == NoteDb.NO_CATEGORY -> "Every note has a category."
                         category != null -> "No notes in $category yet. Tap New note to add one; it starts in this category."
                         else -> "No notes yet. Tap New note to add one."
@@ -143,7 +154,7 @@ private fun NoteRow(note: Note, onClick: () -> Unit) {
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    note.text.ifBlank { note.caption?.takeIf { it.isNotBlank() } ?: note.description?.takeIf { it.isNotBlank() } ?: "(photo only)" },
+                    note.text.ifBlank { note.caption?.takeIf { it.isNotBlank() } ?: note.description?.takeIf { it.isNotBlank() } ?: if (note.photoPath == null && note.videos > 0) "(video only)" else "(photo only)" },
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyLarge,
@@ -160,9 +171,22 @@ private fun NoteRow(note: Note, onClick: () -> Unit) {
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
+                if (note.dueAt != null) {
+                    Text(
+                        when {
+                            note.done -> "Follow-up done"
+                            note.isOverdue -> "Overdue · ${formatDate(note.dueAt)}"
+                            else -> "Follow up ${formatDate(note.dueAt)}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (note.isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     (note.category?.let { "$it  ·  " } ?: "") +
+                        (if (note.extraPhotos > 0) "+${note.extraPhotos} photos  ·  " else "") +
+                        (if (note.videos > 0) (if (note.videos == 1) "1 video  ·  " else "${note.videos} videos  ·  ") else "") +
                         formatDate(note.createdAt) + (if (note.hasLocation) "  ·  location" else "") +
                         if (note.synced) "" else "  ·  not sent yet",
                     style = MaterialTheme.typography.bodySmall,

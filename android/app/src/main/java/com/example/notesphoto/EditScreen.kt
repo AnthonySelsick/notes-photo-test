@@ -1,8 +1,14 @@
 package com.example.notesphoto
 
 import android.Manifest
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,8 +31,10 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -78,6 +86,15 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
     // A new note starts in the category used or looked at last.
     var category by rememberSaveable { mutableStateOf(if (original == null) SyncPrefs.lastCategory(context) else original.category) }
     val pickable = remember { categoryNames(db.categories().map { it.first }) }
+    // A follow-up: when it's due, and whether it's done.
+    var dueAt by rememberSaveable { mutableStateOf(original?.dueAt) }
+    var done by rememberSaveable { mutableStateOf(original?.done ?: false) }
+    // More photos and videos: those saved already, less any removed here, plus any added here.
+    val savedMedia = remember(noteId) { original?.let { db.media(it.id) } ?: emptyList() }
+    var addedMedia by remember { mutableStateOf(listOf<Media>()) }
+    var removedMedia by remember { mutableStateOf(setOf<String>()) }
+    val moreMedia = savedMedia.filter { it.id !in removedMedia } + addedMedia
+    var viewingMedia by remember { mutableStateOf<Media?>(null) }
     var recognising by remember { mutableStateOf(false) }
     var locating by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -191,8 +208,112 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
         }
     }
 
+    // ---- more photos and videos
+    fun addPhotoFile(file: File) {
+        addedMedia = addedMedia + Media(noteId = "", kind = "photo", path = file.path, contentType = "image/jpeg", size = file.length())
+    }
+    fun addVideoFile(file: File, type: String) {
+        if (file.length() > Photos.VIDEO_MAX_BYTES) {
+            file.delete()
+            Toast.makeText(context, "That video is over 250 MB, too big to send. Try a shorter one.", Toast.LENGTH_LONG).show()
+            return
+        }
+        addedMedia = addedMedia + Media(noteId = "", kind = "video", path = file.path, contentType = type, size = file.length())
+    }
+    val pickMore = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            var failed = 0
+            for (uri in uris) {
+                if (Photos.isVideo(context, uri)) {
+                    val video = withContext(Dispatchers.IO) { Photos.importVideo(context, uri) }
+                    if (video != null) addVideoFile(video.first, video.second) else failed++
+                } else {
+                    val photo = withContext(Dispatchers.IO) { Photos.importFrom(context, uri) }
+                    if (photo != null) addPhotoFile(photo) else failed++
+                }
+            }
+            busy = false
+            if (failed > 0) Toast.makeText(context, "Couldn't read $failed of them.", Toast.LENGTH_SHORT).show()
+        }
+    }
+    var morePhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val takeMorePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val path = morePhotoPath ?: return@rememberLauncherForActivityResult
+        morePhotoPath = null
+        if (!ok) { Photos.delete(path); return@rememberLauncherForActivityResult }
+        scope.launch {
+            val good = withContext(Dispatchers.IO) { Photos.shrink(File(path)) }
+            if (good) addPhotoFile(File(path)) else Photos.delete(path)
+        }
+    }
+    var videoPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val recordVideo = rememberLauncherForActivityResult(ShortVideo()) { ok ->
+        val path = videoPath ?: return@rememberLauncherForActivityResult
+        videoPath = null
+        val file = File(path)
+        if (ok && file.length() > 0) addVideoFile(file, "video/mp4") else file.delete()
+    }
+    fun openMorePhotoCamera() {
+        val file = Photos.newFile(context)
+        morePhotoPath = file.path
+        try { takeMorePhoto.launch(Photos.uriFor(context, file)) } catch (e: ActivityNotFoundException) {
+            morePhotoPath = null
+            Toast.makeText(context, "No camera app found.", Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun openVideoCamera() {
+        val file = Photos.newVideoFile(context)
+        videoPath = file.path
+        try { recordVideo.launch(Photos.uriFor(context, file)) } catch (e: ActivityNotFoundException) {
+            videoPath = null
+            Toast.makeText(context, "No camera app found.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // ---- speaking a note: the phone's own speech typing (Google's), added to the text
+    val speak = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val said = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+        if (r.resultCode == Activity.RESULT_OK && !said.isNullOrEmpty()) {
+            text = if (text.isBlank()) said.replaceFirstChar { it.uppercase() } else text.trimEnd() + " " + said
+        }
+    }
+    fun startSpeaking() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your note")
+        try { speak.launch(intent) } catch (e: ActivityNotFoundException) {
+            Toast.makeText(context, "Speech typing isn't on this phone. Installing the Google app adds it.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // ---- follow-up reminders need notifications, asked once when a follow-up is first set
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    fun setDue(value: Long?) {
+        dueAt = value
+        if (value != null && Build.VERSION.SDK_INT >= 33 && !Reminders.allowed(context)) {
+            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    fun current(): Note {
+        val hasPhoto = photoPath != null
+        return (original ?: Note(text = "", photoPath = null)).copy(
+            text = text.trim(),
+            photoPath = photoPath,
+            description = if (hasPhoto) description else null,
+            latitude = if (hasPhoto) latitude else null,
+            longitude = if (hasPhoto) longitude else null,
+            category = cleanCategory(category),
+            dueAt = dueAt,
+            done = dueAt != null && done,
+        )
+    }
+
     fun cancel() {
         if (photoPath != original?.photoPath) Photos.delete(photoPath)
+        addedMedia.forEach { Photos.delete(it.path) }
         onDone()
     }
 
@@ -210,6 +331,8 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
             photoText = if (photoPath == original?.photoPath) original?.photoText else null,
             photoSeen = if (photoPath == original?.photoPath) original?.photoSeen else null,
             category = cleanCategory(category),
+            dueAt = dueAt,
+            done = dueAt != null && done,
         )
         busy = true
         scope.launch {
@@ -217,7 +340,10 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
             withContext(Dispatchers.IO) {
                 db.save(updated)
                 if (original?.photoPath != null && original.photoPath != photoPath) Photos.delete(original.photoPath)
+                addedMedia.forEach { db.addMedia(it.copy(noteId = updated.id)) }
+                removedMedia.forEach { db.removeMedia(it) }
             }
+            Reminders.schedule(context, updated)
             // Send it straight away, or as soon as the phone is back online.
             AutoSync.request(context)
             onDone()
@@ -236,6 +362,20 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
                     }
                 },
                 actions = {
+                    IconButton(enabled = !busy && (text.isNotBlank() || photoPath != null || moreMedia.isNotEmpty()), onClick = {
+                        val note = current()
+                        val media = moreMedia
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { NotePdf.make(context, note, media) }
+                                NotePdf.share(context, note, media)
+                            } catch (e: Exception) {
+                                Toast.makeText(context, "Couldn't make the PDF.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }) {
+                        Icon(Icons.Default.Share, contentDescription = "Share as PDF")
+                    }
                     if (original != null) {
                         IconButton(onClick = { confirmDelete = true }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete note")
@@ -255,6 +395,11 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Note") },
                 minLines = 3,
+                trailingIcon = {
+                    IconButton(enabled = !busy, onClick = { startSpeaking() }) {
+                        Icon(AppIcons.Mic, contentDescription = "Speak your note")
+                    }
+                },
             )
             CategoryPicker(
                 category = category,
@@ -308,29 +453,50 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
                     setPlace(null)
                 }) { Text("Remove photo") }
             }
+            HorizontalDivider()
+            MoreMedia(
+                media = moreMedia,
+                enabled = !busy,
+                onOpen = { viewingMedia = it },
+                onRemove = { m ->
+                    if (addedMedia.any { it.id == m.id }) {
+                        Photos.delete(m.path)
+                        addedMedia = addedMedia.filter { it.id != m.id }
+                    } else removedMedia = removedMedia + m.id
+                },
+                onPick = { pickMore.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                onPhoto = { openMorePhotoCamera() },
+                onVideo = { openVideoCamera() },
+            )
+            HorizontalDivider()
+            FollowUp(dueAt = dueAt, done = done, enabled = !busy, onDue = { setDue(it) }, onDone = { done = it })
             if (busy) CircularProgressIndicator()
             Button(
-                enabled = !busy && (text.isNotBlank() || photoPath != null),
+                enabled = !busy && (text.isNotBlank() || photoPath != null || moreMedia.isNotEmpty()),
                 onClick = { save() },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Save") }
         }
     }
 
+    viewingMedia?.let { m -> MediaViewer(m) { viewingMedia = null } }
+
     if (confirmDelete && original != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete this note?") },
-            text = { Text("It is removed from this phone. A copy already sent to the website stays there.") },
+            text = { Text("It's deleted from this phone, with its photos and videos, and from the website at the next sync.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
                     scope.launch {
                         withContext(Dispatchers.IO) {
                             db.delete(original.id)
-                            Photos.delete(original.photoPath)
                             if (photoPath != original.photoPath) Photos.delete(photoPath)
+                            addedMedia.forEach { Photos.delete(it.path) }
                         }
+                        Reminders.cancel(context, original.id)
+                        AutoSync.request(context)
                         onDone()
                     }
                 }) { Text("Delete") }
@@ -338,6 +504,14 @@ internal fun EditScreen(db: NoteDb, noteId: String?, startWithCamera: Boolean, o
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
     }
+}
+
+/** Records a short video with the phone's camera app, a minute at most. */
+private class ShortVideo : ActivityResultContracts.CaptureVideo() {
+    override fun createIntent(context: Context, input: Uri): Intent =
+        super.createIntent(context, input)
+            .putExtra(MediaStore.EXTRA_DURATION_LIMIT, Photos.VIDEO_MAX_SECONDS)
+            .putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 1)
 }
 
 /** What's in the photo, which can be corrected, and where it was taken. */
